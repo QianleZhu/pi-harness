@@ -103,17 +103,43 @@ function getItemMessage(item: ThreadMessageListItem): ChatMessage | undefined {
   return item.kind === "message" ? item.message : item.messages[0];
 }
 
+const ESTIMATED_COMPACT_ITEM_HEIGHT_PX = 48;
+const ESTIMATED_LINE_HEIGHT_PX = 24;
+const ESTIMATED_CHARS_PER_LINE = 52;
+const ESTIMATED_TEXT_PADDING_PX = 28;
+const MAX_ESTIMATED_ITEM_HEIGHT_PX = 720;
+
+function estimateTextHeight(text: string): number {
+  if (!text) return ESTIMATED_COMPACT_ITEM_HEIGHT_PX;
+  let lines = 0;
+  for (const line of text.split("\n")) {
+    lines += Math.max(1, Math.ceil(line.length / ESTIMATED_CHARS_PER_LINE));
+  }
+  return Math.min(
+    MAX_ESTIMATED_ITEM_HEIGHT_PX,
+    Math.max(
+      ESTIMATED_COMPACT_ITEM_HEIGHT_PX,
+      lines * ESTIMATED_LINE_HEIGHT_PX + ESTIMATED_TEXT_PADDING_PX,
+    ),
+  );
+}
+
 function estimateItemSize(item: ThreadMessageListItem | undefined): number {
-  const message = item ? getItemMessage(item) : undefined;
-  const contentLength =
-    message && "content" in message
-      ? message.content.length
-      : message && "planMarkdown" in message
-        ? message.planMarkdown.length
-        : message && "code" in message
-          ? message.code.length
-          : 0;
-  return Math.max(180, contentLength);
+  if (!item) return ESTIMATED_COMPACT_ITEM_HEIGHT_PX;
+  if (item.kind === "intermediate") return ESTIMATED_COMPACT_ITEM_HEIGHT_PX;
+  const { message } = item;
+  switch (message.type) {
+    case ChatMessageType.ASSISTANT:
+    case ChatMessageType.USER:
+    case ChatMessageType.ERROR:
+      return estimateTextHeight(message.content);
+    case ChatMessageType.PLAN_REVIEW:
+      return Math.min(280, estimateTextHeight(message.planMarkdown));
+    case ChatMessageType.CODE:
+      return estimateTextHeight(message.code);
+    default:
+      return ESTIMATED_COMPACT_ITEM_HEIGHT_PX;
+  }
 }
 
 const SearchTargetMessage = memo(function SearchTargetMessage({
@@ -229,11 +255,33 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
     const [isEditingMessage, setIsEditingMessage] = useState(false);
     const listRef = useRef<HTMLDivElement>(null);
     const shouldReduceMotion = useReducedMotion();
-    const items = useMemo(() => groupIntermediateMessages(messages), [messages]);
+    const { activeTailMessages, virtualizableMessages } = useMemo(() => {
+      const lastMessage = messages.at(-1);
+      if (lastMessage?.type !== ChatMessageType.LOADING) {
+        return {
+          activeTailMessages: [] as readonly ChatMessage[],
+          virtualizableMessages: messages,
+        };
+      }
+      const activeTurnId = lastMessage.turnId;
+      const firstActiveIndex = activeTurnId
+        ? messages.findIndex((message) => message.turnId === activeTurnId)
+        : -1;
+      const splitIndex = firstActiveIndex >= 0 ? firstActiveIndex : messages.length - 1;
+      return {
+        activeTailMessages: messages.slice(splitIndex),
+        virtualizableMessages: messages.slice(0, splitIndex),
+      };
+    }, [messages]);
+    const items = useMemo(
+      () => groupIntermediateMessages(virtualizableMessages),
+      [virtualizableMessages],
+    );
     const lastUserMessageId = messages.findLast(
       (message) => message.type === ChatMessageType.USER,
     )?.id;
     const isVirtualized = scrollContainerRef !== undefined;
+    const hasActiveTail = activeTailMessages.length > 0;
     const handleEditingChange = useCallback(
       (isEditing: boolean) => {
         if (isEditing) onBeforeMessageEdit?.();
@@ -260,7 +308,7 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
     const getItemKey = useCallback((index: number) => items[index]?.id ?? index, [items]);
     const estimateSize = useCallback((index: number) => estimateItemSize(items[index]), [items]);
     const virtualizer = useVirtualizer({
-      anchorTo: isEditingMessage ? "start" : "end",
+      anchorTo: isEditingMessage || hasActiveTail ? "start" : "end",
       count: isVirtualized ? items.length : 0,
       directDomUpdates: true,
       enabled: isVirtualized,
@@ -270,7 +318,7 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
       initialOffset: () => items.reduce((total, item) => total + estimateItemSize(item), 80),
       initialRect: { height: 1, width: 1 },
       overscan: 5,
-      paddingEnd: 80,
+      paddingEnd: 0,
       paddingStart: 40,
       scrollPaddingStart: 40,
       scrollEndThreshold,
@@ -424,35 +472,81 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
       );
     };
 
+    const renderTailMessage = (message: ChatMessage, index: number) => {
+      const previousMessage =
+        index === 0 ? virtualizableMessages.at(-1) : activeTailMessages[index - 1];
+      const startsNewTurn =
+        previousMessage !== undefined &&
+        (message.type === ChatMessageType.USER || previousMessage.type === ChatMessageType.USER);
+      const turnAnchorId =
+        message.type === ChatMessageType.USER ? getConversationTurnAnchorId(message.id) : undefined;
+      const turnId =
+        message.type === ChatMessageType.USER ? message.id : (lastUserMessageId ?? null);
+
+      return (
+        // biome-ignore lint/a11y/noStaticElementInteractions: hover only reveals actions; keyboard focus is handled by the action controls.
+        <div
+          className={
+            startsNewTurn ? "mt-6 scroll-mt-10" : turnAnchorId ? "scroll-mt-10" : undefined
+          }
+          data-turn-hovered={turnId !== null && turnId === hoveredTurnId}
+          id={turnAnchorId}
+          key={message.id}
+          onMouseEnter={() => setHoveredTurnId(turnId)}
+          onMouseLeave={() => setHoveredTurnId(null)}
+        >
+          <SearchTargetMessage
+            isLastUserMessage={message.id === lastUserMessageId}
+            message={message}
+            onEditingChange={handleEditingChange}
+            {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
+            query={searchTarget?.query ?? ""}
+            targetMessageId={targetMessageId}
+            {...(onSearchTargetComplete ? { onComplete: onSearchTargetComplete } : {})}
+          />
+        </div>
+      );
+    };
+
     return (
       <AssistantMarkdownLinkProvider workspaceId={workspaceId} workspaceRoot={workspaceRoot}>
         <div ref={listRef} onClickCapture={handleClickCapture}>
           {isVirtualized ? (
-            <div
-              className="relative mx-auto w-full max-w-[714px] px-4"
-              ref={virtualizer.containerRef}
-            >
-              {virtualizer.getVirtualItems().map((virtualItem) => {
-                const item = items[virtualItem.index];
-                if (!item) return null;
+            <>
+              <div
+                className="relative mx-auto w-full max-w-[714px] px-4"
+                ref={virtualizer.containerRef}
+              >
+                {virtualizer.getVirtualItems().map((virtualItem) => {
+                  const item = items[virtualItem.index];
+                  if (!item) return null;
 
-                return (
-                  <div
-                    className="absolute top-0 right-4 left-4"
-                    data-index={virtualItem.index}
-                    key={virtualItem.key}
-                    ref={virtualizer.measureElement}
-                  >
-                    {renderItem(item, virtualItem.index, true)}
-                  </div>
-                );
-              })}
-            </div>
+                  return (
+                    <div
+                      className="absolute top-0 right-4 left-4"
+                      data-index={virtualItem.index}
+                      key={virtualItem.key}
+                      ref={virtualizer.measureElement}
+                    >
+                      {renderItem(item, virtualItem.index, true)}
+                    </div>
+                  );
+                })}
+              </div>
+              <div
+                className={`mx-auto flex w-full max-w-[714px] flex-col gap-2 px-4 pb-20${
+                  items.length === 0 ? " pt-10" : ""
+                }`}
+              >
+                {activeTailMessages.map(renderTailMessage)}
+              </div>
+            </>
           ) : (
             <div className="mx-auto flex w-full max-w-[714px] flex-col gap-2 px-4 pt-10 pb-20">
               {items.map((item, index) => (
                 <Fragment key={item.id}>{renderItem(item, index, false)}</Fragment>
               ))}
+              {activeTailMessages.map(renderTailMessage)}
             </div>
           )}
         </div>

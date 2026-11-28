@@ -158,8 +158,10 @@ export function ChatPage({ sessionId }: ChatPageProps) {
   const queryClient = useQueryClient();
   const activeView = useChatPageViewStore((state) => state.activeView);
   const snapshotQuery = useQuery(sessionSnapshotQueryOptions(sessionId));
+  //获取当前会话的全部消息
   const snapshot = snapshotQuery.data;
   const isSnapshotReady = snapshot !== undefined;
+  //SSE连接获取流式消息
   useSessionEvents(
     sessionId,
     snapshot ? selectSessionEventCursor(snapshot) : 0,
@@ -187,6 +189,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     const loadingIndex = projectedMessages.findLastIndex(
       (message) => message.type === ChatMessageType.LOADING,
     );
+    //这里是正在输出的情况, 将用户信息插入到加载前面
     if (loadingIndex >= 0) {
       return [
         ...projectedMessages.slice(0, loadingIndex),
@@ -200,6 +203,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
       label: "正在处理…",
       type: ChatMessageType.LOADING,
     } satisfies ChatMessage;
+    //还没输出
     return [...projectedMessages, ...optimisticMessages, loadingMessage];
   }, [projectedMessages, sessionId, snapshot?.optimisticUserInputs]);
   const lastConversationTurnId = messages.findLast(
@@ -247,18 +251,57 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     turnId: string;
   } | null>(null);
   const [positionedSessionId, setPositionedSessionId] = useState<string | null>(null);
-  const [acceptedRun, setAcceptedRun] = useState<{ runId: string; sessionId: string } | null>(null);
+  const [acceptedRun, setAcceptedRun] = useState<{
+    runId: string;
+    sessionId: string;
+  } | null>(null);
   const isPageReady =
     activeView !== ChatPageView.CONVERSATION ||
     searchTarget !== null ||
     positionedSessionId === sessionId;
+  const followBottomFrameRef = useRef<number | null>(null);
+  const cancelFollowBottomFrame = useCallback(() => {
+    if (followBottomFrameRef.current === null) return;
+    window.cancelAnimationFrame(followBottomFrameRef.current);
+    followBottomFrameRef.current = null;
+  }, []);
   const stopFollowingConversation = useCallback(() => {
     shouldFollowConversationRef.current = false;
-  }, []);
+    cancelFollowBottomFrame();
+  }, [cancelFollowBottomFrame]);
+  const followConversationToBottom = useCallback(() => {
+    if (!shouldFollowConversationRef.current) return;
+    const conversation = conversationRef.current;
+    if (!conversation) return;
+    const distanceFromBottom =
+      conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight;
+    if (distanceFromBottom > 0) {
+      conversation.scrollTop = conversation.scrollHeight;
+    }
+    const remainingDistance =
+      conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight;
+    if (remainingDistance <= 1) {
+      setPositionedSessionId(sessionId);
+    }
+  }, [sessionId]);
   const handleConversationRef = useCallback((element: HTMLDivElement | null) => {
     conversationRef.current = element;
     setConversationElement(element);
   }, []);
+
+  useEffect(() => {
+    if (activeView !== ChatPageView.CONVERSATION) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest(".overlay-scrollbars__track") !== null
+      ) {
+        stopFollowingConversation();
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    return () => window.removeEventListener("pointerdown", handlePointerDown, true);
+  }, [activeView, stopFollowingConversation]);
 
   useLayoutEffect(() => {
     if (!isSnapshotReady || activeView !== ChatPageView.CONVERSATION) return;
@@ -266,43 +309,47 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     const content = conversationContentRef.current;
     if (!conversation || !content) return;
 
-    let frameId = 0;
+    let restoreFrameId = 0;
     let observer: ResizeObserver | undefined;
     const savedPosition = conversationScrollPositionRef.current;
     const positionAtEnd = () => {
       if (!shouldFollowConversationRef.current) return;
-      conversation.scrollTop = conversation.scrollHeight;
-      window.cancelAnimationFrame(frameId);
-      frameId = window.requestAnimationFrame(() => {
-        if (!shouldFollowConversationRef.current) return;
-        conversation.scrollTop = conversation.scrollHeight;
-        const isAtBottom =
-          conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight <= 1;
-        if (isAtBottom) {
-          setPositionedSessionId(sessionId);
-        }
-      });
+      followConversationToBottom();
     };
 
     if (savedPosition?.sessionId === sessionId && !savedPosition.isAtBottom) {
       shouldFollowConversationRef.current = false;
+      cancelFollowBottomFrame();
       const restorePosition = () => {
         conversation.scrollTop = savedPosition.scrollTop;
         setPositionedSessionId(sessionId);
       };
       restorePosition();
-      frameId = window.requestAnimationFrame(restorePosition);
+      restoreFrameId = window.requestAnimationFrame(restorePosition);
     } else {
       shouldFollowConversationRef.current = true;
-      positionAtEnd();
+      followConversationToBottom();
+      cancelFollowBottomFrame();
+      followBottomFrameRef.current = window.requestAnimationFrame(() => {
+        followBottomFrameRef.current = null;
+        followConversationToBottom();
+      });
     }
     observer = new ResizeObserver(positionAtEnd);
     observer.observe(content);
     return () => {
       observer?.disconnect();
-      window.cancelAnimationFrame(frameId);
+      window.cancelAnimationFrame(restoreFrameId);
+      cancelFollowBottomFrame();
     };
-  }, [activeView, conversationElement, isSnapshotReady, sessionId]);
+  }, [
+    activeView,
+    cancelFollowBottomFrame,
+    conversationElement,
+    followConversationToBottom,
+    isSnapshotReady,
+    sessionId,
+  ]);
 
   useLayoutEffect(() => {
     if (
@@ -310,11 +357,9 @@ export function ChatPage({ sessionId }: ChatPageProps) {
       isSnapshotReady &&
       shouldFollowConversationRef.current
     ) {
-      if (conversationRef.current) {
-        conversationRef.current.scrollTop = conversationRef.current.scrollHeight;
-      }
+      followConversationToBottom();
     }
-  }, [activeView, isSnapshotReady, messages]);
+  }, [activeView, followConversationToBottom, isSnapshotReady, messages]);
 
   const startMutation = useMutation({
     mutationFn: ({ input, sessionId }: { input: RunUserInput; sessionId: string }) =>
@@ -433,7 +478,10 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (sessions) =>
       sessions?.map((item) =>
         item.id === session.id
-          ? { ...session, ...(item.isRunning === undefined ? {} : { isRunning: item.isRunning }) }
+          ? {
+              ...session,
+              ...(item.isRunning === undefined ? {} : { isRunning: item.isRunning }),
+            }
           : item,
       ),
     );
@@ -521,11 +569,17 @@ export function ChatPage({ sessionId }: ChatPageProps) {
           : Promise.reject(new Error("活动 Run 不存在")),
       onRemoveQueuedInput: (queuedInputId) =>
         activeRunId
-          ? removeQueuedInputMutation.mutateAsync({ queuedInputId, runId: activeRunId })
+          ? removeQueuedInputMutation.mutateAsync({
+              queuedInputId,
+              runId: activeRunId,
+            })
           : Promise.reject(new Error("活动 Run 不存在")),
       onSteerQueuedInput: (queuedInputId) =>
         activeRunId
-          ? steerQueuedInputMutation.mutateAsync({ queuedInputId, runId: activeRunId })
+          ? steerQueuedInputMutation.mutateAsync({
+              queuedInputId,
+              runId: activeRunId,
+            })
           : Promise.reject(new Error("活动 Run 不存在")),
       onSubmitMessage: ({ busySubmitBehavior, ...input }) => {
         if (!activeRunId) {
@@ -626,7 +680,20 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                         );
                       }
                       const isNearBottom = distanceFromBottom <= CHAT_AUTO_SCROLL_THRESHOLD_PX;
-                      shouldFollowConversationRef.current = isNearBottom;
+                      // 仅在用户滚回底部时恢复跟随；不根据 scrollTop 差值在 onScroll 中误关跟随，
+                      // 避免工具调用与内容增高引发的程序化滚动打断自动跟随。
+                      if (isNearBottom) {
+                        shouldFollowConversationRef.current = true;
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "ArrowUp" ||
+                        event.key === "PageUp" ||
+                        event.key === "Home"
+                      ) {
+                        stopFollowingConversation();
+                      }
                     }}
                     onTouchMove={stopFollowingConversation}
                     onWheel={(event) => {
@@ -649,7 +716,11 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                           : {
                               onRetryUserMessage: (messageEventId: string, prompt: string) =>
                                 retryMutation
-                                  .mutateAsync({ messageEventId, prompt, sessionId })
+                                  .mutateAsync({
+                                    messageEventId,
+                                    prompt,
+                                    sessionId,
+                                  })
                                   .then(() => undefined),
                             })}
                         {...(searchTarget ? { searchTarget } : {})}

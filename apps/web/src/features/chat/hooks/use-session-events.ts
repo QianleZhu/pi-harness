@@ -180,16 +180,7 @@ export function useSessionEvents(
           return;
         }
         pendingEvents.push(event);
-        if (event.type === HarnessEventType.MESSAGE_DELTA) {
-          flush();
-          return;
-        }
-        if (
-          event.type === HarnessEventType.TOOL_UPDATED ||
-          event.type === HarnessEventType.COMMAND_UPDATED ||
-          event.type === HarnessEventType.SUBAGENT_MESSAGE_DELTA ||
-          event.type === HarnessEventType.SUBAGENT_TOOL_UPDATED
-        ) {
+        if (TRANSIENT_EVENT_TYPES.has(event.type)) {
           flushTimer ??= window.setTimeout(
             flush,
             isTrace ? TRACE_FLUSH_INTERVAL_MS : STREAM_FLUSH_INTERVAL_MS,

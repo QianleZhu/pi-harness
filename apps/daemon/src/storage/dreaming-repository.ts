@@ -492,6 +492,15 @@ export class SqliteDreamingRepository {
     }
   }
 
+  // 标记单个损坏或无法定位边界的整理中 Run 为跳过，避免毒化整批正常 Run。
+  public skipConsolidatingRun(runId: string, updatedAt: number): void {
+    this.database
+      .prepare(
+        "UPDATE dreaming_runs SET status = ?, candidates_json = NULL, updated_at = ? WHERE run_id = ? AND status = ?",
+      )
+      .run(RunStatus.SKIPPED, updatedAt, runId, RunStatus.CONSOLIDATING);
+  }
+
   // 本批整理失败时同步清除候选并终结所有 Run；暂存记录保持 pending 留待下次正常整理顺带审核。
   public failConsolidation(runIds: readonly string[], updatedAt: number): void {
     this.database.exec("BEGIN IMMEDIATE");
@@ -763,16 +772,33 @@ export class SqliteDreamingRepository {
     if (!content || content.length > 500) throw new Error("Invalid memory content");
     const normalized = content.toLocaleLowerCase();
     const expectedRevision = change.expectedRevision;
-    const created = expectedRevision === null;
+    let targetMemoryId = change.memoryId;
+    let created = expectedRevision === null;
     let baseRevision: number | null = null;
     let revision = 1;
+    let existingRow: Record<string, unknown> | undefined;
+    if (created) {
+      // 若新建草案与现有工作区记忆规范化正文完全重复，改为向既有记忆追加来源与修订，避免触发唯一索引崩溃。
+      existingRow = this.database
+        .prepare(
+          `SELECT * FROM memories
+           WHERE scope = 'workspace' AND workspace_id = ? AND status = 'saved'
+             AND normalized_content = ?
+           LIMIT 1`,
+        )
+        .get(workspaceId, normalized);
+      if (existingRow) {
+        created = false;
+        targetMemoryId = String(existingRow.id);
+      }
+    }
     if (created) {
       this.database
         .prepare(`INSERT INTO memories
         (id, content, normalized_content, scope, workspace_id, status, source_type, source_session_id, revision, created_at, updated_at)
         VALUES (?, ?, ?, 'workspace', ?, 'saved', 'session', ?, 1, ?, ?)`)
         .run(
-          change.memoryId,
+          targetMemoryId,
           content,
           normalized,
           workspaceId,
@@ -781,37 +807,49 @@ export class SqliteDreamingRepository {
           input.now,
         );
     } else {
-      const current = this.database
-        .prepare("SELECT * FROM memories WHERE id = ? AND workspace_id = ? AND scope = 'workspace'")
-        .get(change.memoryId, workspaceId);
+      const current =
+        existingRow ??
+        this.database
+          .prepare("SELECT * FROM memories WHERE id = ? AND workspace_id = ? AND scope = 'workspace'")
+          .get(targetMemoryId, workspaceId);
       if (!current) throw new Error("Dreaming memory not found");
+      // 若更新后的正文与另一条不同 ID 的工作区记忆重复，拒绝静默覆盖。
+      const conflicting = this.database
+        .prepare(
+          `SELECT id FROM memories
+           WHERE scope = 'workspace' AND workspace_id = ? AND status = 'saved'
+             AND normalized_content = ? AND id <> ?
+           LIMIT 1`,
+        )
+        .get(workspaceId, normalized, targetMemoryId);
+      if (conflicting) throw new Error("Duplicate workspace memory content");
       // 主 Agent 可能在整理期间写入新版本；以最新版本为基准重新判断是否需要更新。
       baseRevision = Number(current.revision);
       this.database
         .prepare(`INSERT OR IGNORE INTO memory_revisions
         (memory_id, revision, content, applicability, evidence_status, created_at) VALUES (?, ?, ?, NULL, 'unverified', ?)`)
-        .run(change.memoryId, baseRevision, String(current.content), Number(current.updated_at));
+        .run(targetMemoryId, baseRevision, String(current.content), Number(current.updated_at));
       // 来源集合发生变化时也发布新版本，旧版本的来源保持不变。
-      const previous = this.findRevision(change.memoryId, baseRevision);
+      const previous = this.findRevision(targetMemoryId, baseRevision);
       revision = resolveDreamingRevision(
         change,
         { content: String(current.content), revision: baseRevision },
         previous,
-        this.listSources(change.memoryId, baseRevision),
+        this.listSources(targetMemoryId, baseRevision),
       );
-      if (revision === baseRevision) return { created: false, memoryId: change.memoryId, revision };
+      if (revision === baseRevision) return { created: false, memoryId: targetMemoryId, revision };
       this.database
         .prepare(
           `UPDATE memories SET content = ?, normalized_content = ?, revision = ?, updated_at = ? WHERE id = ?`,
         )
-        .run(content, normalized, revision, input.now, change.memoryId);
-      this.database.prepare("DELETE FROM memory_search WHERE memory_id = ?").run(change.memoryId);
+        .run(content, normalized, revision, input.now, targetMemoryId);
+      this.database.prepare("DELETE FROM memory_search WHERE memory_id = ?").run(targetMemoryId);
     }
     this.database
       .prepare("INSERT INTO memory_search (memory_id, content) VALUES (?, ?)")
-      .run(change.memoryId, formatFtsIndexText(content));
+      .run(targetMemoryId, formatFtsIndexText(content));
     this.createRevision({
-      memoryId: change.memoryId,
+      memoryId: targetMemoryId,
       revision,
       content,
       applicability: change.applicability,
@@ -823,21 +861,21 @@ export class SqliteDreamingRepository {
       this.database
         .prepare(`INSERT INTO memory_revision_sources (memory_id, revision, session_id, run_id, event_id, event_seq)
         SELECT memory_id, ?, session_id, run_id, event_id, event_seq FROM memory_revision_sources WHERE memory_id = ? AND revision = ?`)
-        .run(revision, change.memoryId, baseRevision);
+        .run(revision, targetMemoryId, baseRevision);
     }
     for (const source of change.sources)
       this.database
         .prepare(`INSERT OR IGNORE INTO memory_revision_sources
         (memory_id, revision, session_id, run_id, event_id, event_seq) VALUES (?, ?, ?, ?, ?, ?)`)
         .run(
-          change.memoryId,
+          targetMemoryId,
           revision,
           source.sessionId,
           source.runId,
           source.eventId,
           source.eventSeq,
         );
-    return { created, memoryId: change.memoryId, revision };
+    return { created, memoryId: targetMemoryId, revision };
   }
 
   // 将草案的记忆、来源、索引、上下文、Wiki 指针、Run 状态作为一个事务发布，并物理删除本批认领的暂存记录。

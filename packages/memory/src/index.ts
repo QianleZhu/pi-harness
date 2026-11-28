@@ -21,8 +21,18 @@ export {
 } from "./memory-tools.js";
 export { DREAMING_AGENT_PROMPT } from "./prompts/dreaming-agent-prompt.js";
 export { DREAMING_BOOTSTRAP_PROMPT } from "./prompts/dreaming-bootstrap-prompt.js";
+export {
+  DREAMING_SESSION_AGENT_PROMPT,
+  DREAMING_SESSION_BOOTSTRAP_PROMPT,
+} from "./prompts/dreaming-session-prompt.js";
 export { GLOBAL_DREAMING_PROMPT } from "./prompts/global-dreaming-prompt.js";
-export { createDreamingTools } from "./tools/dreaming-tools.js";
+export {
+  createDreamingSessionTools,
+  createDreamingTools,
+  type DreamingEvent,
+  type DreamingEventSourceRef,
+  type DreamingRunReadProgress,
+} from "./tools/dreaming-tools.js";
 export { createGlobalDreamingTools } from "./tools/global-dreaming-tools.js";
 export { resolveDreamingRevision } from "./utils/dreaming-revision.js";
 export {

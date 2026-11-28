@@ -35,6 +35,7 @@ export class DreamingScheduler {
     private readonly onError: (
       phase: "scan" | "consolidation" | "global_consolidation",
       ids: readonly string[],
+      error?: unknown,
     ) => void,
     private readonly onProviderActivity: (providerId: string, active: boolean) => void = () => {},
     private readonly prepareScan: () => boolean = () => true,
@@ -82,8 +83,8 @@ export class DreamingScheduler {
       this.shouldScan = false;
       try {
         await this.scan();
-      } catch {
-        if (!this.controller.signal.aborted) this.onError("scan", []);
+      } catch (error: unknown) {
+        if (!this.controller.signal.aborted) this.onError("scan", [], error);
       }
     }
   }
@@ -198,8 +199,8 @@ export class DreamingScheduler {
     this.activeProviders.set(providerId, (this.activeProviders.get(providerId) ?? 0) + 1);
     this.onProviderActivity(providerId, true);
     const task = work()
-      .catch(() => {
-        if (!this.controller.signal.aborted) this.onError(phase, ids);
+      .catch((error: unknown) => {
+        if (!this.controller.signal.aborted) this.onError(phase, ids, error);
       })
       .finally(() => {
         release();
@@ -209,6 +210,16 @@ export class DreamingScheduler {
           this.onProviderActivity(providerId, false);
         } else this.activeProviders.set(providerId, remaining);
         this.tasks.delete(task);
+        // 工作区整理发布跨项目候选后立即唤醒全局整理，避免等待 60 秒轮询扩大内存丢失窗口。
+        if (
+          phase === "consolidation" &&
+          !this.controller.signal.aborted &&
+          this.globalService &&
+          !this.isGlobalActive &&
+          this.globalService.hasPending()
+        ) {
+          this.wake();
+        }
       });
     this.tasks.add(task);
   }

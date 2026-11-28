@@ -2,6 +2,10 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { Credential, CredentialStore } from "@pi-harness/providers";
 import { Value } from "typebox/value";
+import {
+  type DreamingFailureDetails,
+  toDreamingFailureDetails,
+} from "../utils/dreaming-diagnostics.js";
 import { CredentialSchema, WorkerMessageSchema } from "./dreaming-worker-protocol.js";
 
 // 管理独立 Dreaming 进程并集中协调模型凭据。
@@ -21,7 +25,11 @@ export class DreamingWorkerHost {
     private readonly paths: { databasePath: string; sessionsPath: string; globalRoot: string },
     private readonly credentials: CredentialStore,
     private readonly isSessionActive: (sessionId: string) => boolean,
-    private readonly onFailure: (phase: string, runIds: readonly string[]) => void,
+    private readonly onFailure: (
+      phase: string,
+      runIds: readonly string[],
+      details?: DreamingFailureDetails,
+    ) => void,
   ) {}
 
   // 启动 Worker，工作失败只影响后台任务。
@@ -37,7 +45,9 @@ export class DreamingWorkerHost {
     });
     this.child = child;
     child.on("message", (message: unknown) => this.onMessage(child, message));
-    child.on("error", () => this.onFailure("worker", []));
+    child.on("error", (error: unknown) =>
+      this.onFailure("worker", [], toDreamingFailureDetails(error)),
+    );
     // 管道断开时释放所有持锁的凭据操作，避免阻塞主进程后续更新。
     child.on("disconnect", () => {
       for (const [key, pending] of this.pendingModifications) {
@@ -46,7 +56,7 @@ export class DreamingWorkerHost {
         this.pendingModifications.delete(key);
       }
     });
-    child.on("close", () => {
+    child.on("close", (code, signal) => {
       if (this.child !== child) return;
       this.child = null;
       this.activeProviders.clear();
@@ -54,7 +64,9 @@ export class DreamingWorkerHost {
         pending.reject(new Error("Dreaming worker stopped"));
       this.pendingModifications.clear();
       if (!this.closing) {
-        this.onFailure("worker", []);
+        this.onFailure("worker", [], {
+          message: `Dreaming worker exited unexpectedly (code=${code ?? "null"}, signal=${signal ?? "null"})`,
+        });
         this.restartTimer = setTimeout(() => this.start(), 1000);
         this.restartTimer.unref();
       }
@@ -109,7 +121,7 @@ export class DreamingWorkerHost {
       return;
     }
     if (message.type === "failure") {
-      this.onFailure(message.phase, message.runIds);
+      this.onFailure(message.phase, message.runIds, message.details);
       return;
     }
     if (message.type === "modify_result") {

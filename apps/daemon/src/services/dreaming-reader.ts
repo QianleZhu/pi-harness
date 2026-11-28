@@ -13,7 +13,12 @@ import type { SqliteMemoryRepository } from "../storage/memory-repository.js";
 import type { SessionEventStore } from "../storage/session-event-store.js";
 import type { SqliteUserProfileRepository } from "../storage/user-profile-repository.js";
 import { textData } from "../utils/dreaming-events.js";
-import { contextDirectory, ID_PATTERN, readContextFile } from "../utils/dreaming-wiki.js";
+import {
+  contextDirectory,
+  DREAMING_DIRECTORY_ID_PATTERN,
+  ID_PATTERN,
+  readContextFile,
+} from "../utils/dreaming-wiki.js";
 
 // 从固定发布版本及其引用中读取用户个性、工作区和全局记忆。
 export class DreamingReaderService implements DreamingReader {
@@ -89,7 +94,7 @@ export class DreamingReaderService implements DreamingReader {
       ? snapshot.wikiDirectoryId
       : this.dreaming.findWiki(workspaceId)?.directoryId;
     if (!directoryId) return null;
-    if (!ID_PATTERN.test(directoryId)) throw new Error("Invalid Wiki directory");
+    if (!DREAMING_DIRECTORY_ID_PATTERN.test(directoryId)) throw new Error("Invalid Wiki directory");
     try {
       return await readFile(join(this.root, "dreaming", workspaceId, directoryId, name), {
         encoding: "utf8",

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -11,13 +12,39 @@ import type { SqliteDreamingRepository } from "../storage/dreaming-repository.js
 import type { SqliteMemoryRepository } from "../storage/memory-repository.js";
 
 export const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export const EMPTY_WIKI_INDEX = "# 索引\n\n暂无主题。\n";
-export const DEFAULT_MEMORY_CONTEXT = "# 注入上下文\n\n导航：[索引](index.md)\n";
+// 同时兼容历史纯 UUID 与带本地时间戳前缀的新目录名（YYYY-MM-DD_HH-mm-ss_<uuid>）。
+export const DREAMING_DIRECTORY_ID_PATTERN =
+  /^(?:\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const EMPTY_WIKI_INDEX = "# 目录\n\n暂无主题。\n";
+export const DEFAULT_MEMORY_CONTEXT =
+  "# 长期记忆\n\n暂无长期记忆。\n\n## 导航\n\n- [目录索引](index.md)\n";
 const REFERENCE_PATTERN = /\[memory:([0-9a-f-]{36})@(\d+)\]/gi;
+const ANY_MEMORY_REFERENCE_PATTERN = /\[memory:[^\]]*\]/i;
 // Wiki 内部文档链接使用与读取工具相同的单层文件名。
 const WIKI_LINK_PATTERN = /\[[^\]\n]+\]\(([^\s)]+)\)/g;
 
-// 清理数据库没有引用的 Wiki 目录，已发布目录保持可读。
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+// 使用本地时间格式化目录前缀（YYYY-MM-DD_HH-mm-ss），让目录按名称排序即按发布先后排序。
+export function formatDreamingDirectoryTimestamp(timestamp: number): string {
+  const date = new Date(timestamp);
+  return [
+    `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`,
+    `${pad2(date.getHours())}-${pad2(date.getMinutes())}-${pad2(date.getSeconds())}`,
+  ].join("_");
+}
+
+// 生成带本地年份、日期与时间的不可变目录 ID。
+export function createDreamingDirectoryId(
+  timestamp: number = Date.now(),
+  uuid: string = randomUUID(),
+): string {
+  return `${formatDreamingDirectoryTimestamp(timestamp)}_${uuid}`;
+}
+
+// 清理数据库没有引用的 Wiki 目录及上次崩溃可能遗留的临时 scratch 目录，已发布目录保持可读。
 export async function cleanupDreamingDirectories(
   root: string,
   dreaming: SqliteDreamingRepository,
@@ -34,9 +61,16 @@ export async function cleanupDreamingDirectories(
     if (!workspace.isDirectory() || !ID_PATTERN.test(workspace.name)) continue;
     const workspacePath = join(base, workspace.name);
     for (const directory of await readdir(workspacePath, { withFileTypes: true })) {
+      if (!directory.isDirectory()) continue;
+      if (directory.name === "scratch") {
+        const scratchPath = resolve(workspacePath, directory.name);
+        if (scratchPath !== join(workspacePath, directory.name))
+          throw new Error("Invalid Dreaming scratch directory");
+        await rm(scratchPath, { recursive: true, force: true });
+        continue;
+      }
       if (
-        !directory.isDirectory() ||
-        !ID_PATTERN.test(directory.name) ||
+        !DREAMING_DIRECTORY_ID_PATTERN.test(directory.name) ||
         dreaming.hasWikiVersion(workspace.name, directory.name)
       )
         continue;
@@ -61,7 +95,7 @@ export async function readWiki(directory: string | null): Promise<Map<string, st
 
 // 注入上下文与 Wiki 分开存储，每个版本使用独立目录保存 context.md。
 export function contextDirectory(root: string, workspaceId: string, directoryId: string): string {
-  if (!ID_PATTERN.test(workspaceId) || !ID_PATTERN.test(directoryId))
+  if (!ID_PATTERN.test(workspaceId) || !DREAMING_DIRECTORY_ID_PATTERN.test(directoryId))
     throw new Error("Invalid Dreaming context directory");
   return join(root, "dreaming", workspaceId, "contexts", directoryId);
 }
@@ -102,7 +136,7 @@ export async function cleanupDreamingContextDirectories(
     for (const context of contexts) {
       if (
         !context.isDirectory() ||
-        !ID_PATTERN.test(context.name) ||
+        !DREAMING_DIRECTORY_ID_PATTERN.test(context.name) ||
         dreaming.hasContextVersion(workspace.name, context.name)
       )
         continue;
@@ -135,16 +169,59 @@ export function stripRecordedMemorySection(context: string): string {
   return `${collapsed.trimEnd()}${newline}`;
 }
 
-// 校验独立的注入上下文预算、导航和临时区块。
-export function validateContext(
-  context: string,
-  files: Map<string, string>,
-): void {
+function stripCodeForLinkCheck(text: string): string {
+  return text
+    .replaceAll(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "")
+    .replaceAll(/`+[^`\n]*`+/g, "");
+}
+
+// 校验独立的注入上下文预算、结构顺序（先长期记忆、后 index.md 导航）、无记忆 ID 引用与无临时区块。
+export function validateContext(context: string, files: Map<string, string>): void {
   if (context.length > 2000) throw new Error("Dreaming context exceeds budget");
   if (context.includes(RECORDED_MEMORY_CONTEXT_HEADING))
     throw new Error("Dreaming context must not include provisional recorded memories");
-  if (!context.includes("index.md") || !files.has("index.md"))
-    throw new Error("Dreaming context must point to navigation");
+  if (ANY_MEMORY_REFERENCE_PATTERN.test(context))
+    throw new Error("Dreaming context must not include [memory:...] references");
+  if (!files.has("index.md")) throw new Error("Dreaming context must point to navigation");
+
+  const prose = stripCodeForLinkCheck(context);
+  let hasIndexLink = false;
+  for (const link of prose.matchAll(WIKI_LINK_PATTERN)) {
+    const target = link[1]?.split("#", 1)[0];
+    if (!target || !/\.md$/i.test(target) || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target))
+      continue;
+    const targetName = target.startsWith("./") ? target.slice(2) : target;
+    if (targetName === "index.md") {
+      hasIndexLink = true;
+      continue;
+    }
+    throw new Error("Dreaming context navigation must link only to index.md");
+  }
+  if (!hasIndexLink) throw new Error("Dreaming context must point to index.md");
+
+  const lines = context.split(/\r?\n/);
+  const lastIndexLine = lines.findLastIndex((line) => /\(\.?\/?index\.md(?:#[^)]*)?\)/i.test(line));
+  if (lastIndexLine < 0) throw new Error("Dreaming context must point to index.md");
+  const trailingText = lines
+    .slice(lastIndexLine + 1)
+    .join("\n")
+    .trim();
+  if (trailingText.length > 0)
+    throw new Error("Dreaming context must place index.md navigation at the end after memories");
+}
+
+// 校验 index.md 仅保留标题与主题链接目录项（允许空脚手架的「暂无主题。」），不含多余正文或记忆清单。
+export function isDirectoryOnlyIndex(index: string): boolean {
+  const lines = index.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^#{1,3}\s+\S/.test(line)) continue;
+    if (/^暂无主题[。.]?$/.test(line)) continue;
+    if (/^(?:[-*]|\d+\.)\s+.*\[[^\]\n]+\]\([^\s)]+\.md(?:#[^)]*)?\)/.test(line)) continue;
+    return false;
+  }
+  return true;
 }
 
 // 校验完整 Wiki 的预算和摘要引用；注入上下文由 validateContext 单独校验。
@@ -156,17 +233,18 @@ export function validateWiki(
   workspaceId: string,
 ) {
   const index = files.get("index.md");
-  if (index === undefined || index.length > 4000)
-    throw new Error("Invalid Wiki navigation");
+  if (index === undefined || index.length > 4000) throw new Error("Invalid Wiki navigation");
+  if (ANY_MEMORY_REFERENCE_PATTERN.test(index))
+    throw new Error("Wiki index.md is a directory only and must not contain [memory:...] references");
+  if (!isDirectoryOnlyIndex(index))
+    throw new Error("Wiki index.md must contain only headings and topic file links");
   let topicsLength = 0;
   const refs = new Map<string, { memoryId: string; revision: number; isCurrent: boolean }>();
   for (const [name, text] of files) {
     if (!DREAMING_WIKI_NAME_PATTERN.test(name) || name === "context.md")
       throw new Error("Invalid Wiki filename");
     // 仅校验正文链接；代码示例中的链接文本不代表 Wiki 导航。
-    const prose = text
-      .replaceAll(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "")
-      .replaceAll(/`+[^`\n]*`+/g, "");
+    const prose = stripCodeForLinkCheck(text);
     for (const link of prose.matchAll(WIKI_LINK_PATTERN)) {
       const target = link[1]?.split("#", 1)[0];
       if (!target || !/\.md$/i.test(target) || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(target))

@@ -1,5 +1,17 @@
 import { Type } from "typebox";
 
+export const DreamingFailureDetailsSchema = Type.Object({
+  durationMs: Type.Optional(Type.Integer({ minimum: 0 })),
+  errorName: Type.Optional(Type.String()),
+  lastToolName: Type.Optional(Type.String()),
+  message: Type.String(),
+  modelError: Type.Optional(Type.String()),
+  reviewedRuns: Type.Optional(Type.Integer({ minimum: 0 })),
+  stopReason: Type.Optional(Type.String()),
+  toolCalls: Type.Optional(Type.Integer({ minimum: 0 })),
+  totalRuns: Type.Optional(Type.Integer({ minimum: 0 })),
+});
+
 // Worker 与 daemon 之间的受限控制和凭据消息。
 export const WorkerMessageSchema = Type.Union([
   Type.Object({ type: Type.Literal("ready") }),
@@ -12,6 +24,7 @@ export const WorkerMessageSchema = Type.Union([
     type: Type.Literal("failure"),
     phase: Type.String(),
     runIds: Type.Array(Type.String()),
+    details: Type.Optional(DreamingFailureDetailsSchema),
   }),
   Type.Object({
     type: Type.Literal("request"),

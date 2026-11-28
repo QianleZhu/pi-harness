@@ -2,7 +2,7 @@
 
 ## 目标
 
-Dreaming 在 daemon 管理的独立 Worker 进程中，由一个带工具的 Agent 统一审计工作区已结束的 Run。Agent 按需读取原始日志、当前注入上下文、Wiki 和记忆摘要，修正矛盾、冲突和过时内容，并维护工作区的四层正式记忆结构。
+Dreaming 在 daemon 管理的独立 Worker 进程中运行：由一个工作区级 Dreaming 主协调 Agent 统筹本工作区的待整理 Run，按 Session 派发只读 Session 审计子 Agent 通读各自未读 Run 并对照四层记忆外置记录发现与建议；主 Agent 汇总子 Agent 结论、按需抽查裁决，并作为唯一写者维护工作区的四层正式记忆结构。
 
 主 Agent 在工作过程中可通过 `record_memory` 记录当前工作区的临时记忆到独立的在线暂存表 `provisional_memories`。Dreaming 后续用原始日志佐证这些暂存记录，决定提拔为正式记忆或拒绝。工作区整理 Agent 可提出跨项目候选，由单独的全局 Agent 串行处理；两者均可不产生变更。
 
@@ -26,8 +26,8 @@ Session JSONL：原始对话、工具调用和结果
 | --- | --- | --- |
 | 会话事件 | 已持久化的对话及执行记录 | Session JSONL 是原始事实来源 |
 | 记忆摘要 | 可跨 Session 复用的项目事实、决策、经验和教训 | SQLite `memories`、`memory_revisions`、`memory_revision_sources`（工作区正式记忆仅由 Dreaming 写入） |
-| Wiki 与导航 | 对摘要的主题组织和综合结论 | daemon 数据目录按 workspace 保存 Markdown 文件，可由摘要重新整理 |
-| 注入上下文 | 从 Wiki 提取的核心摘要和导航 | 独立的 `dreaming_context` 指针与 `dreaming_context_versions` 版本，内容保存为纯正式 Markdown 副本，仅由 Dreaming 写入 |
+| Wiki 与导航 | 对摘要的主题组织和综合结论；`index.md` 仅作主题目录，不含其他说明或记忆清单；主题文件携带 `[memory:ID@REVISION]` 引用 | daemon 数据目录按 workspace 保存 Markdown 文件，可由摘要重新整理 |
+| 注入上下文 | 先写精炼的长期记忆内容，末尾附仅指向 `index.md` 的导航（不携带 `[memory:ID@REVISION]` 引用，也不直接列各主题文件） | 独立的 `dreaming_context` 指针与 `dreaming_context_versions` 版本，内容保存为纯正式 Markdown 副本，仅由 Dreaming 写入 |
 | 在线暂存笔记 | Run 过程中主动记录、尚未审计的临时工作区记忆 | SQLite `provisional_memories`（Append-Only，绑定 `workspace_id`、`session_id`、`run_id`，审核完成后物理删除） |
 
 `record_memory` 只向 `provisional_memories` 追加一条待审记录，不写入正式 `memories` 表，也不修改磁盘上的 `context.md` 或 Wiki。同一 Session 的后续 Run 在启动拍快照时，只要暂存记录已落表就立即可见，并在内存中拼装进发给主 Agent 的上下文（独立小预算，超出预算按关键词降级检索，不建向量索引）；不同 Session 之间的未审计暂存记录在 Dreaming 前互相隔离。
@@ -80,54 +80,59 @@ Run 结束、记忆开关变化和整理任务结束不触发立即扫描；下�
 
 daemon 停止时取消运行中的后台调用；重启后尚未开始的 Run 继续等待调度，中断的整理批次标记失败，不重新执行。
 
-## 统一整理 Agent
+## 协调主 Agent 与 Session 审计子 Agent
 
-一个 workspace 一次只运行一个 Dreaming Agent。Agent 的初始输入只包含本批 Run 的元数据：
+一个 workspace 一次只运行一个工作区 Dreaming 主 Agent（单写者），由其按 Session 派发只读 Session 审计子 Agent（1 个 Session = 1 个子 Agent，并发上限 2），确保同一 Session 内多个 Run 的因果演进不被拆散。
+
+主 Agent 的初始输入只包含按 Session 分组的待处理 Run 元数据（含事件数）和待审暂存记忆：
 
 ```json
 {
   "workspaceId": "...",
-  "runs": [
-    { "runId": "...", "sessionId": "...", "startedAt": 0, "finishedAt": 0 }
+  "sessions": [
+    {
+      "sessionId": "...",
+      "provisionalCount": 0,
+      "runs": [
+        { "runId": "...", "startedAt": 0, "finishedAt": 0, "eventCount": 12 }
+      ]
+    }
   ]
 }
 ```
 
 初始输入不包含完整事件、全部记忆或完整 Wiki，避免一次性压入上下文。
 
-工作区还没有可用记忆结构（缺少上下文版本或 `index.md`）时，Agent 以默认脚手架启动，并按追加的引导提示从本批原始日志搭建初始结构：先用 `draft_memory` 建立有事件来源的记忆，再用 `write_context` 写注入上下文、用 `write_wiki` 写 `index.md` 和主题文件。脚手架视为空结构而不是既有知识；即使没有记忆变更，只要初始结构是本次新建的，也会发布新的上下文和 Wiki 版本。日志中没有值得保留的知识时，保持空脚手架并正常完成。
+工作区还没有可用记忆结构（缺少上下文版本或 `index.md`）时，主 Agent 与子 Agent 均附加冷启动引导提示：子 Agent 直接从本 Session 原始日志提炼可复用的项目事实、决策和约定，主 Agent 汇总后用 `draft_memory`、`write_context`、`write_wiki` 建立初始结构。脚手架视为空结构而不是既有知识；日志中没有值得保留的知识时，保持空脚手架并正常完成。
 
-### 工具与按需读取
+### 职责与工具边界
 
-- `list_runs`：重新列出本批 Run，供上下文压缩后核对。
-- `read_run`：按 `offset` / `limit` 分页读取某个 Run 的事件；单页有字符预算，返回 `nextOffset`，读完为 `null`。
-- `read_event`：读取候选或记忆来源引用的单个事件；单条事件超过预算时截断。
-- `list_memories`：分页浏览 workspace 记忆。
-- `search_memories`：按关键词与向量混合检索记忆。
-- `read_memory`：读取记忆、版本和来源。
-- `read_wiki`：读取 `index.md` 或主题；不传文件名时列出文件。
-- `read_context`：读取当前注入上下文草案。
-- `draft_memory`：用已读取的事件 ID 起草记忆变更。
-- `propose_global_memory`：提交跨项目候选。
-- `write_wiki`：写入 `index.md` 或主题草案。
-- `write_context`：替换注入上下文草案。
+- **Session 审计子 Agent（只读 + 外置临时账本与笔记）**：
+  - 全四层只读工具（**不限总调用次数**）：`read_context`、`read_wiki`（按导航读取 `index.md` 与主题）、`list_memories`、`search_memories`、`read_memory`、`list_provisional_memories`、`list_runs`（含各 Run 读取进度）、`read_run`、`read_event`；
+  - 外置工作记忆工具：`record_finding` / `update_finding` / `remove_finding` / `list_findings`（结构化发现账本，实时校验 `eventIds`）、`record_global_candidate` / `remove_global_candidate` / `list_global_candidates`、`write_scratchpad` / `read_scratchpad` / `list_scratchpad` / `remove_scratchpad`（落盘到 daemon 私有临时目录 `dreaming/<workspaceId>/scratch/<id>/`，汇报前在 `finally` 中自动销毁）；
+  - 严禁任何正式写入工具，且只读本 Session 本批未读 `pending` Run，不重读已完成历史 Run。
+- **Workspace Dreaming 主 Agent（协调 + 抽查裁决 + 唯一写入）**：
+  - 协调工具：`review_session`（派发 Session 审计子 Agent，返回结构化发现、跨项目候选、摘要以及 `remainingUnreviewedRunIds` / `remainingSessionIds`）；
+  - 裁决只读工具（不限次）：保留全四层只读及 `read_run` / `read_event`，用于跨 Session 冲突或存疑条目抽查核验，不线性重读全部 Run；
+  - 单写者写入工具：`draft_memory`（支持同 `memoryId` 覆写更新与同正文自动复用既有工作区记忆 ID）、`write_wiki`（前置校验 `index.md` 纯目录规范、主题引用有效性与预算）、`delete_wiki`（删除废弃主题文件）、`validate_drafts`（发布前一致性自检）、`write_context`（前置校验先长期记忆后 `index.md` 导航、无引用与预算）、`propose_global_memory`。
 
 写入工具只更新本批草案，不直接修改正式记录。
 
 ### 强制约束
 
-- Agent 必须读取本批每个 Run；未读取的 Run 会使本批失败。
-- `draft_memory` / `propose_global_memory` 只能引用已经通过 `read_run` 或 `read_event` 读取的事件。
+- 本批每一个正常 `pending` Run 都必须被其 Session 子 Agent 完整翻页读完（`nextOffset === null`，未读完时自动提醒补读一次）；单条损坏或缺失边界的 Run 单独标记 `skipped`，不毒化同批其余正常 Run。
+- 主 Agent、Session 子 Agent 与全局 Agent 遇瞬时网络/网关故障均支持 1 次安全重试（主 Agent 重试时复用已完成且无特殊 `focus` 的子 Agent 缓存结果）；工作区发布产生跨项目候选后立即唤醒全局整理。
+- Session 子 Agent 实际读取过的 `eventId` 与 `runId` 在子 Agent 完成后自动汇入主 Agent 的已验证集合；`draft_memory` / `propose_global_memory` 只能引用已验证的 `eventId`。
 - 事件 ID 必须属于本批 Run、当前 workspace，或已读取记忆的来源。
-- 工具调用最多 200 次；超过上限按批次失败处理。
+- 只读工具不限制总次数，改由连续完全相同参数的死循环检测（连续 6 次拦截）与总超时兜底；写入类工具（120 次）与子 Agent 派发（50 次）保留有界上限。
 
-### 上下文压缩
+### 面向读取的专用上下文压缩
 
-Dreaming Agent 设置 `transformContext = projectContext(...)`，复用主 Agent 和子 Agent 的上下文压缩机制：
+主 Agent 与 Session 子 Agent 均通过封装的 `projectContext(...)` 进行上下文压缩：
 
-- 达到模型输入预算的 80% 时生成 checkpoint；
-- checkpoint 替代旧消息进入后续模型请求，但不删除原始消息；
-- 保留本批 Run 列表作为任务契约；
+- 单页 `read_run`（7,000 字符）和单条 `read_event`（6,500 字符）预算严格低于 `projectContext` 的 8,192 字符工具输出裁剪阈值，避免当前页在被阅读前遭中间截断；
+- 达到模型输入预算的 80% 时生成 checkpoint 压缩历史大块日志；
+- 每次压缩后通过 `planContract` 确定性注入实时进度契约：子 Agent 保留各 Run 的 `done / in_progress(nextOffset) / unread` 进度、外置发现账本索引及临时笔记文件名；主 Agent 保留各 Session 审阅状态与未审 Run 列表；
 - 生成失败时使用确定性 fallback；仍超过窗口时明确失败。
 
 ### 审计与修正
@@ -201,7 +206,7 @@ SQLite 表：
 
 发布事务失败时旧目录和旧版本继续生效，新目录作为未发布草案清理。旧版本目录和记忆版本保持不变。
 
-Wiki 存放在 daemon 数据目录的 `dreaming/<workspaceId>/<directoryId>/` 下，上下文副本存放在 `dreaming/<workspaceId>/contexts/<directoryId>/context.md`，均不写入用户 workspace。主 Agent 在每个 Run 启动时分别固定上下文版本、Wiki 版本和可见记忆版本；后台发布不改变正在运行的 Run。
+Wiki 存放在 daemon 数据目录的 `dreaming/<workspaceId>/<YYYY-MM-DD_HH-mm-ss_uuid>/` 下，上下文副本存放在 `dreaming/<workspaceId>/contexts/<YYYY-MM-DD_HH-mm-ss_uuid>/context.md`（按目录名排序即可区分发布先后，且向前兼容历史纯 UUID 目录名），均不写入用户 workspace。主 Agent 在每个 Run 启动时分别固定上下文版本、Wiki 版本和可见记忆版本；后台发布不改变正在运行的 Run。
 
 本地 embedding 不可用时沿用关键词召回退化行为。索引作为可重建派生数据维护。
 
@@ -214,12 +219,14 @@ Wiki 存放在 daemon 数据目录的 `dreaming/<workspaceId>/<directoryId>/` �
 | 单个 workspace 的主题 Wiki 合计 | 40,000 字符 |
 | 单个 workspace 的导航 | 4,000 字符 |
 | 每次注入的核心摘要和导航 | 2,000 字符 |
-| 单个 Run 事件读取页 | 12,000 字符 |
-| 单条事件读取 | 12,000 字符 |
+| 单个 Run 事件读取页 | 7,000 字符 |
+| 单条事件读取 | 6,500 字符 |
 | 记忆草案正文 | 500 字符 |
 | 记忆适用条件 | 500 字符 |
-| Dreaming 工具调用 | 200 次 |
-| Dreaming 运行时间 | 20 分钟 |
+| 只读工具调用 | 不限总次数（连续 6 次完全相同参数拦截死循环） |
+| 写入工具调用 | 120 次 |
+| Session 子 Agent 派发 | 50 次（单工作区最多 2 并发） |
+| Dreaming 运行时间 | 20 分钟（单个 Session 子 Agent 12 分钟） |
 
 预算按字符计算，不依赖具体模型的 tokenizer。超过预算时整批失败或跳过对应追加，不提交超限草案。
 

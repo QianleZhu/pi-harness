@@ -48,6 +48,55 @@ export type GlobalDreamingMemoryChange = DreamingMemoryChange;
 
 // Wiki 草案只接受单层 Markdown 文件名。
 export const DREAMING_WIKI_NAME_PATTERN = /^(?:index|context|[a-z0-9][a-z0-9_-]{0,63})\.md$/;
+// Session 子 Agent 临时工作笔记仅接受单层小写 Markdown 文件名。
+export const DREAMING_SCRATCHPAD_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}\.md$/;
+
+// Session 子 Agent 提交的结构化审计发现类型。
+export const DreamingFindingKind = {
+  CONFIRM: "confirm",
+  CORRECT: "correct",
+  ADD: "add",
+  CONFLICT: "conflict",
+  OBSOLETE: "obsolete",
+  PROVISIONAL_VERDICT: "provisional_verdict",
+} as const;
+export type DreamingFindingKind = (typeof DreamingFindingKind)[keyof typeof DreamingFindingKind];
+
+export interface DreamingSessionFinding {
+  id: string;
+  kind: DreamingFindingKind;
+  targetMemoryId: string | null;
+  provisionalId: string | null;
+  summary: string;
+  applicability: string | null;
+  evidenceStatus: MemoryEvidenceStatus;
+  eventIds: string[];
+  suggestion: string;
+}
+
+export interface DreamingSessionGlobalCandidate {
+  id: string;
+  content: string;
+  applicability: string | null;
+  evidence: string;
+  eventIds: string[];
+}
+
+export interface DreamingSessionReviewReport {
+  sessionId: string;
+  reviewedRunIds: string[];
+  findings: DreamingSessionFinding[];
+  globalCandidates: DreamingSessionGlobalCandidate[];
+  summary: string;
+}
+
+// 由 daemon 实现的临时外置工作笔记存储接口，子 Agent 退出时由调用方统一销毁。
+export interface DreamingScratchpadStore {
+  list(): Promise<string[]>;
+  read(name: string): Promise<string | null>;
+  remove(name: string): Promise<boolean>;
+  write(name: string, content: string): Promise<void>;
+}
 
 // 在线暂存记忆：仅保留尚未被 Dreaming 审核消化的条目，处理完成后物理删除。
 export interface ProvisionalMemory {

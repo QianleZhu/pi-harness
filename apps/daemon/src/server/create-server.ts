@@ -263,14 +263,17 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     },
     credentials,
     (sessionId) => sessions?.isSessionActive(sessionId) ?? false,
-    (phase, runIds) => {
+    (phase, runIds, details) => {
       const runs = runIds.flatMap((runId) => {
         const run = database.dreaming.findRun(runId);
         return run
           ? [{ runId, sessionId: run.sessionId, workspaceId: run.workspaceId }]
           : [{ runId }];
       });
-      server.log.warn({ code: "DREAMING_FAILED", phase, runs }, "Dreaming background task failed");
+      server.log.warn(
+        { code: "DREAMING_FAILED", phase, runs, ...(details === undefined ? {} : { details }) },
+        "Dreaming background task failed",
+      );
     },
   );
   dreamingWorker.start();

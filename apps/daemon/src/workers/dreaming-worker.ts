@@ -13,6 +13,7 @@ import { GlobalDreamingService } from "../services/global-dreaming-service.js";
 import { ProviderService } from "../services/provider-service.js";
 import { type HarnessDatabase, openHarnessDatabase } from "../storage/database.js";
 import { SessionEventStore } from "../storage/session-event-store.js";
+import { toDreamingFailureDetails } from "../utils/dreaming-diagnostics.js";
 import {
   cleanupDreamingContextDirectories,
   cleanupDreamingDirectories,
@@ -170,7 +171,13 @@ async function start(paths: {
     providers,
     service,
     isSessionActive,
-    (phase, runIds) => send({ type: "failure", phase, runIds }),
+    (phase, runIds, error) =>
+      send({
+        type: "failure",
+        phase,
+        runIds,
+        ...(error === undefined ? {} : { details: toDreamingFailureDetails(error) }),
+      }),
     (providerId, active) => send({ type: "activity", providerId, active }),
     refreshProvidersWhenIdle,
     globalService,

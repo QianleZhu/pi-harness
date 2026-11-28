@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { FTS5_UNICODE61_TOKENIZER, formatFtsIndexText } from "@pi-harness/tools";
@@ -866,6 +866,74 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
       );
       for (const row of rows) {
         insert.run(String(row.id), formatFtsIndexText(String(row.content)));
+      }
+    },
+  },
+  {
+    version: "036-dreaming-timestamped-directories.sql",
+    // 将已有的纯 UUID Wiki 与 Context 版本目录重命名为带本地年份-日期-时间前缀的目录，便于直接区分先后顺序。
+    migrate: (database) => {
+      const fileRow = database
+        .prepare("SELECT file FROM pragma_database_list WHERE name = 'main'")
+        .get();
+      const dataRoot =
+        fileRow && typeof fileRow.file === "string" && fileRow.file ? dirname(fileRow.file) : null;
+      const pad2 = (value: number) => String(value).padStart(2, "0");
+      const toTimestampedId = (timestamp: number, id: string) => {
+        const date = new Date(timestamp);
+        const prefix = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}_${pad2(date.getHours())}-${pad2(date.getMinutes())}-${pad2(date.getSeconds())}`;
+        return `${prefix}_${id}`;
+      };
+      const renameDirectory = (parentDir: string, oldId: string, newId: string) => {
+        if (!dataRoot) return;
+        const from = join(parentDir, oldId);
+        const to = join(parentDir, newId);
+        if (existsSync(from) && !existsSync(to)) {
+          renameSync(from, to);
+        }
+      };
+
+      const wikiVersionRows = database
+        .prepare(
+          "SELECT workspace_id, version, directory_id, created_at FROM dreaming_wiki_versions",
+        )
+        .all();
+      const updateWikiVersion = database.prepare(
+        "UPDATE dreaming_wiki_versions SET directory_id = ? WHERE workspace_id = ? AND version = ?",
+      );
+      const updateWikiPointer = database.prepare(
+        "UPDATE dreaming_wiki SET directory_id = ? WHERE workspace_id = ? AND directory_id = ?",
+      );
+      for (const row of wikiVersionRows) {
+        const workspaceId = String(row.workspace_id);
+        const oldId = String(row.directory_id);
+        if (!ID_PATTERN.test(workspaceId) || !ID_PATTERN.test(oldId)) continue;
+        const newId = toTimestampedId(Number(row.created_at), oldId);
+        if (dataRoot) renameDirectory(join(dataRoot, "dreaming", workspaceId), oldId, newId);
+        updateWikiVersion.run(newId, workspaceId, Number(row.version));
+        updateWikiPointer.run(newId, workspaceId, oldId);
+      }
+
+      const contextVersionRows = database
+        .prepare(
+          "SELECT workspace_id, version, directory_id, created_at FROM dreaming_context_versions",
+        )
+        .all();
+      const updateContextVersion = database.prepare(
+        "UPDATE dreaming_context_versions SET directory_id = ? WHERE workspace_id = ? AND version = ?",
+      );
+      const updateContextPointer = database.prepare(
+        "UPDATE dreaming_context SET directory_id = ? WHERE workspace_id = ? AND directory_id = ?",
+      );
+      for (const row of contextVersionRows) {
+        const workspaceId = String(row.workspace_id);
+        const oldId = String(row.directory_id);
+        if (!ID_PATTERN.test(workspaceId) || !ID_PATTERN.test(oldId)) continue;
+        const newId = toTimestampedId(Number(row.created_at), oldId);
+        if (dataRoot)
+          renameDirectory(join(dataRoot, "dreaming", workspaceId, "contexts"), oldId, newId);
+        updateContextVersion.run(newId, workspaceId, Number(row.version));
+        updateContextPointer.run(newId, workspaceId, oldId);
       }
     },
   },

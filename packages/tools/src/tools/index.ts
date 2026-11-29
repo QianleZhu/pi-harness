@@ -9,6 +9,36 @@ export {
   type WorkingStateResetHandler,
 } from "./context-runtime.js";
 export { createEditFileTool } from "./edit-file.js";
+export {
+  clampSandboxHeight,
+  createRenderSandboxUiTool,
+  createRenderUiTool,
+  DEFAULT_SANDBOX_UI_HEIGHT,
+  type GenerativeUiAction,
+  GenerativeUiActionType,
+  type GenerativeUiChartDatum,
+  GenerativeUiChartType,
+  type GenerativeUiListItem,
+  type GenerativeUiNode,
+  GenerativeUiNodeType,
+  type GenerativeUiSelectOption,
+  type GenerativeUiStateMap,
+  type GenerativeUiStateValue,
+  type GenerativeUiTabItem,
+  type GenerativeUiTableColumn,
+  GenerativeUiTone,
+  MAX_GENERATIVE_UI_DEPTH,
+  MAX_GENERATIVE_UI_NODES,
+  MAX_SANDBOX_UI_HEIGHT,
+  MIN_SANDBOX_UI_HEIGHT,
+  parseInitialState,
+  parseRenderSandboxUiData,
+  parseRenderUiData,
+  type RenderSandboxUiData,
+  RenderSandboxUiToolName,
+  type RenderUiData,
+  RenderUiToolName,
+} from "./generative-ui.js";
 export { createListFilesTool } from "./list-files.js";
 export {
   createUpdatePlanTool,

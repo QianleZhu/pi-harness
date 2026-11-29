@@ -1,4 +1,8 @@
 import type {
+  GenerativeUiNode,
+  GenerativeUiStateMap,
+} from "@pi-harness/agent-runtime/generative-ui";
+import type {
   ApprovalRequestKind,
   ApprovalResponseDecision,
   CommandProcessSnapshot,
@@ -12,12 +16,14 @@ export const ChatMessageType = {
   CODE: "code",
   CONTEXT_COMPACTION: "context-compaction",
   ERROR: "error",
+  GENERATIVE_UI: "generative-ui",
   IMAGE_GENERATION: "image-generation",
   INPUT_STATUS: "input-status",
   LOADING: "loading",
   ORBS: "orbs",
   PLAN_REVIEW: "plan-review",
   REASONING: "reasoning",
+  SANDBOX_UI: "sandbox-ui",
   SOURCES: "sources",
   SUBAGENT: "subagent",
   STREAMING: "streaming",
@@ -187,7 +193,8 @@ export type ChatErrorMessage = ChatMessageBase & {
 
 export type ChatReasoningMessage = ChatMessageBase & {
   defaultExpanded?: boolean;
-  isStreaming?: boolean;  steps: readonly ChatMessageReasoningStep[];
+  isStreaming?: boolean;
+  steps: readonly ChatMessageReasoningStep[];
   trigger: string;
   type: typeof ChatMessageType.REASONING;
 };
@@ -283,17 +290,46 @@ export type ChatSubAgentMessage = ChatMessageBase & {
   type: typeof ChatMessageType.SUBAGENT;
 };
 
+export type ChatGenerativeUiMessage = ChatMessageBase & {
+  description?: string;
+  initialState?: GenerativeUiStateMap;
+  isStreaming?: boolean;
+  root?: GenerativeUiNode;
+  title?: string;
+  toolCallId: string;
+  type: typeof ChatMessageType.GENERATIVE_UI;
+};
+
+export type ChatSandboxUiMessage = ChatMessageBase & {
+  css?: string;
+  cssComplete?: boolean;
+  html?: string;
+  htmlComplete?: boolean;
+  initialHeight: number;
+  isStreaming?: boolean;
+  jsExpressions?: readonly string[];
+  jsExpressionsComplete?: boolean;
+  jsFunctions?: string;
+  jsFunctionsComplete?: boolean;
+  placeholderMessages?: readonly string[];
+  title?: string;
+  toolCallId: string;
+  type: typeof ChatMessageType.SANDBOX_UI;
+};
+
 export type ChatMessage =
   | ChatAssistantMessage
   | ChatCodeMessage
   | ChatContextCompactionMessage
   | ChatErrorMessage
+  | ChatGenerativeUiMessage
   | ChatImageGenerationMessage
   | ChatInputStatusMessage
   | ChatLoadingMessage
   | ChatOrbsMessage
   | ChatPlanReviewMessage
   | ChatReasoningMessage
+  | ChatSandboxUiMessage
   | ChatSourcesMessage
   | ChatSubAgentMessage
   | ChatStreamingMessage

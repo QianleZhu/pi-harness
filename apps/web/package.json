@@ -44,6 +44,7 @@
     "marked": "catalog:",
     "mermaid": "catalog:",
     "motion": "catalog:",
+    "partial-json": "catalog:",
     "react": "catalog:",
     "react-aria-components": "catalog:",
     "react-dom": "catalog:",

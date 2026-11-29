@@ -4,12 +4,14 @@ import { AssistantThreadMessage } from "./assistant-thread-message";
 import { CodeThreadMessage } from "./code-thread-message";
 import { ContextCompactionThreadMessage } from "./context-compaction-thread-message";
 import { ErrorThreadMessage } from "./error-thread-message";
+import { GenerativeUiThreadMessage } from "./generative-ui-thread-message";
 import { ImageGenerationThreadMessage } from "./image-generation-thread-message";
 import { InputStatusThreadMessage } from "./input-status-thread-message";
 import { LoadingThreadMessage } from "./loading-thread-message";
 import { OrbsThreadMessage } from "./orbs-thread-message";
 import { PlanReviewThreadMessage } from "./plan-review-thread-message";
 import { ReasoningThreadMessage } from "./reasoning-thread-message";
+import { SandboxUiThreadMessage } from "./sandbox-ui-thread-message";
 import { SourcesThreadMessage } from "./sources-thread-message";
 import { StreamingThreadMessage } from "./streaming-thread-message";
 import { SubAgentThreadMessage } from "./sub-agent-thread-message";
@@ -24,6 +26,7 @@ interface MessageRenderContext {
   isLastUserMessage: boolean;
   onEditingChange?: (isEditing: boolean) => void;
   onRetryUserMessage?: (messageEventId: string, prompt: string) => Promise<void>;
+  onSendPrompt?: (prompt: string) => Promise<void>;
 }
 
 type MessageRenderStrategy = (message: ChatMessage, context: MessageRenderContext) => ReactNode;
@@ -56,6 +59,15 @@ export const MESSAGE_RENDER_STRATEGIES = {
   [ChatMessageType.ERROR]: createMessageRenderStrategy(ChatMessageType.ERROR, (message) => (
     <ErrorThreadMessage message={message} />
   )),
+  [ChatMessageType.GENERATIVE_UI]: createMessageRenderStrategy(
+    ChatMessageType.GENERATIVE_UI,
+    (message, context) => (
+      <GenerativeUiThreadMessage
+        message={message}
+        {...(context.onSendPrompt ? { onSendPrompt: context.onSendPrompt } : {})}
+      />
+    ),
+  ),
   [ChatMessageType.IMAGE_GENERATION]: createMessageRenderStrategy(
     ChatMessageType.IMAGE_GENERATION,
     (message) => <ImageGenerationThreadMessage message={message} />,
@@ -77,6 +89,15 @@ export const MESSAGE_RENDER_STRATEGIES = {
   [ChatMessageType.REASONING]: createMessageRenderStrategy(ChatMessageType.REASONING, (message) => (
     <ReasoningThreadMessage message={message} />
   )),
+  [ChatMessageType.SANDBOX_UI]: createMessageRenderStrategy(
+    ChatMessageType.SANDBOX_UI,
+    (message, context) => (
+      <SandboxUiThreadMessage
+        message={message}
+        {...(context.onSendPrompt ? { onSendPrompt: context.onSendPrompt } : {})}
+      />
+    ),
+  ),
   [ChatMessageType.SOURCES]: createMessageRenderStrategy(ChatMessageType.SOURCES, (message) => (
     <SourcesThreadMessage message={message} />
   )),

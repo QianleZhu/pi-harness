@@ -12,6 +12,7 @@ import {
   createSearchSessionHistoryTool,
 } from "./tools/context-runtime.js";
 import { createEditFileTool } from "./tools/edit-file.js";
+import { createRenderSandboxUiTool, createRenderUiTool } from "./tools/generative-ui.js";
 import { createListFilesTool } from "./tools/list-files.js";
 import { createUpdatePlanTool } from "./tools/planner.js";
 import { createReadDocumentTool } from "./tools/read-document.js";
@@ -127,6 +128,18 @@ export function createWorkspaceToolRegistry(
       source: BUILT_IN_SOURCE,
       timeoutMs: DEFAULT_TOOL_TIMEOUT_MS,
       tool: createStopCommandTool(context),
+    },
+    {
+      policy: readOnlyPolicy,
+      source: BUILT_IN_SOURCE,
+      timeoutMs: DEFAULT_TOOL_TIMEOUT_MS,
+      tool: createRenderUiTool(),
+    },
+    {
+      policy: readOnlyPolicy,
+      source: BUILT_IN_SOURCE,
+      timeoutMs: DEFAULT_TOOL_TIMEOUT_MS,
+      tool: createRenderSandboxUiTool(),
     },
   ];
   const builtInSkills: ToolRegistration[] = [

@@ -9,6 +9,7 @@ export interface ThreadMessageProps {
   message: ChatMessage;
   onEditingChange?: (isEditing: boolean) => void;
   onRetryUserMessage?: (messageEventId: string, prompt: string) => Promise<void>;
+  onSendPrompt?: (prompt: string) => Promise<void>;
 }
 
 export const ThreadMessage = memo(function ThreadMessage({
@@ -16,10 +17,12 @@ export const ThreadMessage = memo(function ThreadMessage({
   message,
   onEditingChange,
   onRetryUserMessage,
+  onSendPrompt,
 }: ThreadMessageProps) {
   return MESSAGE_RENDER_STRATEGIES[message.type](message, {
     isLastUserMessage,
     ...(onEditingChange ? { onEditingChange } : {}),
     ...(onRetryUserMessage ? { onRetryUserMessage } : {}),
+    ...(onSendPrompt ? { onSendPrompt } : {}),
   });
 });

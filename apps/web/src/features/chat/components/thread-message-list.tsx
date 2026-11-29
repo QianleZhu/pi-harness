@@ -30,6 +30,7 @@ export interface ThreadMessageListProps {
   onBeforeTurnNavigate?: () => void;
   onRetryUserMessage?: (messageEventId: string, prompt: string) => Promise<void>;
   onSearchTargetComplete?: () => void;
+  onSendPrompt?: (prompt: string) => Promise<void>;
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
   searchTarget?: ChatSearchTarget;
   scrollEndThreshold: number;
@@ -135,6 +136,10 @@ function estimateItemSize(item: ThreadMessageListItem | undefined): number {
       return estimateTextHeight(message.content);
     case ChatMessageType.PLAN_REVIEW:
       return Math.min(280, estimateTextHeight(message.planMarkdown));
+    case ChatMessageType.GENERATIVE_UI:
+      return 240;
+    case ChatMessageType.SANDBOX_UI:
+      return Math.min(MAX_ESTIMATED_ITEM_HEIGHT_PX, message.initialHeight + 56);
     case ChatMessageType.CODE:
       return estimateTextHeight(message.code);
     default:
@@ -148,6 +153,7 @@ const SearchTargetMessage = memo(function SearchTargetMessage({
   onComplete,
   onEditingChange,
   onRetryUserMessage,
+  onSendPrompt,
   query,
   targetMessageId,
 }: {
@@ -156,6 +162,7 @@ const SearchTargetMessage = memo(function SearchTargetMessage({
   onComplete?: () => void;
   onEditingChange?: (isEditing: boolean) => void;
   onRetryUserMessage?: (messageEventId: string, prompt: string) => Promise<void>;
+  onSendPrompt?: (prompt: string) => Promise<void>;
   query: string;
   targetMessageId: string | null;
 }) {
@@ -166,6 +173,7 @@ const SearchTargetMessage = memo(function SearchTargetMessage({
         message={message}
         {...(onEditingChange ? { onEditingChange } : {})}
         {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
+        {...(onSendPrompt ? { onSendPrompt } : {})}
       />
     );
   }
@@ -177,6 +185,7 @@ const SearchTargetMessage = memo(function SearchTargetMessage({
           message={message}
           {...(onEditingChange ? { onEditingChange } : {})}
           {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
+          {...(onSendPrompt ? { onSendPrompt } : {})}
         />
       </SearchHighlightProvider>
     </div>
@@ -243,6 +252,7 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
       onBeforeTurnNavigate,
       onRetryUserMessage,
       onSearchTargetComplete,
+      onSendPrompt,
       scrollContainerRef,
       scrollEndThreshold,
       searchTarget,
@@ -456,6 +466,7 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
               message={item.message}
               onEditingChange={handleEditingChange}
               {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
+              {...(onSendPrompt ? { onSendPrompt } : {})}
               query={searchTarget?.query ?? ""}
               targetMessageId={targetMessageId}
               {...(onSearchTargetComplete ? { onComplete: onSearchTargetComplete } : {})}
@@ -500,6 +511,7 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
             message={message}
             onEditingChange={handleEditingChange}
             {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
+            {...(onSendPrompt ? { onSendPrompt } : {})}
             query={searchTarget?.query ?? ""}
             targetMessageId={targetMessageId}
             {...(onSearchTargetComplete ? { onComplete: onSearchTargetComplete } : {})}

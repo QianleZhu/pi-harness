@@ -610,6 +610,23 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     ],
   );
 
+  const handleSendInteractivePrompt = useCallback(
+    (prompt: string) => {
+      const trimmed = prompt.trim();
+      if (!trimmed) return Promise.resolve();
+      const input: RunUserInput = {
+        attachments: [],
+        prompt: trimmed,
+        references: [],
+      };
+      if (!activeRunId) {
+        return startMutation.mutateAsync({ input, sessionId }).then(() => undefined);
+      }
+      return followUpMutation.mutateAsync({ input, runId: activeRunId }).then(() => undefined);
+    },
+    [activeRunId, followUpMutation.mutateAsync, sessionId, startMutation.mutateAsync],
+  );
+
   useEffect(() => {
     if (!isSnapshotReady) return;
     queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (sessions) =>
@@ -707,6 +724,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                         onBeforeMessageEdit={stopFollowingConversation}
                         onBeforeTurnNavigate={stopFollowingConversation}
                         onSearchTargetComplete={clearSearchTarget}
+                        onSendPrompt={handleSendInteractivePrompt}
                         scrollContainerRef={conversationRef}
                         scrollEndThreshold={CHAT_AUTO_SCROLL_THRESHOLD_PX}
                         workspaceId={snapshot.session.workspaceId}

@@ -1,5 +1,12 @@
 import { isInternalAgentMessage } from "@pi-harness/agent-runtime/agent-message";
 import {
+  clampSandboxHeight,
+  parseRenderSandboxUiData,
+  parseRenderUiData,
+  RenderSandboxUiToolName,
+  RenderUiToolName,
+} from "@pi-harness/agent-runtime/generative-ui";
+import {
   ApprovalDecision,
   ApprovalRequestKind,
   type CommandProcessSnapshot,
@@ -51,15 +58,24 @@ import {
   summarizeSessionFileChangesByRun,
 } from "./session-file-changes";
 import { findPendingUserInput } from "./session-user-input";
+import { parseStreamingRenderUiArgs, parseStreamingSandboxUiArgs } from "./streaming-generative-ui";
 
 const INTERACTION_TOOL_NAMES = new Set<string>([
   UpdatePlanToolName,
   UpdateTodosToolName,
   RequestUserInputToolName,
+  RenderUiToolName,
+  RenderSandboxUiToolName,
   "spawn_agent",
   "wait_agents",
   "send_agent_message",
   "stop_agent",
+]);
+
+const STREAMING_UI_TOOL_NAMES = new Set<string>([
+  RequestUserInputToolName,
+  RenderUiToolName,
+  RenderSandboxUiToolName,
 ]);
 const messagesByEventState = new WeakMap<
   readonly HarnessEvent[],
@@ -178,6 +194,77 @@ function readCompletedMessages(event: HarnessEvent, messageId = event.id): ChatM
       });
       continue;
     }
+    if (part.type === "toolCall" && typeof part.id === "string" && part.name === RenderUiToolName) {
+      const parsedUi = parseRenderUiData(part.arguments, false);
+      const fallbackTitle =
+        isPlainObject(part.arguments) &&
+        typeof part.arguments.title === "string" &&
+        part.arguments.title.length > 0
+          ? part.arguments.title
+          : undefined;
+      messages.push({
+        ...(parsedUi?.description === undefined ? {} : { description: parsedUi.description }),
+        id: `generative-ui-${part.id}`,
+        ...(parsedUi?.initialState === undefined ? {} : { initialState: parsedUi.initialState }),
+        isStreaming: false,
+        ...(parsedUi?.root === undefined ? {} : { root: parsedUi.root }),
+        sourceEventId: event.id,
+        timestamp: event.timestamp,
+        ...(parsedUi?.title !== undefined
+          ? { title: parsedUi.title }
+          : fallbackTitle !== undefined
+            ? { title: fallbackTitle }
+            : {}),
+        toolCallId: part.id,
+        type: ChatMessageType.GENERATIVE_UI,
+        ...turn,
+      });
+      continue;
+    }
+    if (
+      part.type === "toolCall" &&
+      typeof part.id === "string" &&
+      part.name === RenderSandboxUiToolName
+    ) {
+      const parsedSandbox = parseRenderSandboxUiData(part.arguments);
+      const fallbackTitle =
+        isPlainObject(part.arguments) &&
+        typeof part.arguments.title === "string" &&
+        part.arguments.title.length > 0
+          ? part.arguments.title
+          : undefined;
+      messages.push({
+        ...(parsedSandbox?.css === undefined ? {} : { css: parsedSandbox.css }),
+        cssComplete: true,
+        ...(parsedSandbox?.html === undefined ? {} : { html: parsedSandbox.html }),
+        htmlComplete: parsedSandbox !== null,
+        id: `sandbox-ui-${part.id}`,
+        initialHeight: parsedSandbox?.initialHeight ?? clampSandboxHeight(undefined),
+        isStreaming: false,
+        ...(parsedSandbox?.jsExpressions === undefined
+          ? {}
+          : { jsExpressions: parsedSandbox.jsExpressions }),
+        jsExpressionsComplete: Boolean(parsedSandbox?.jsExpressions?.length),
+        ...(parsedSandbox?.jsFunctions === undefined
+          ? {}
+          : { jsFunctions: parsedSandbox.jsFunctions }),
+        jsFunctionsComplete: Boolean(parsedSandbox?.jsFunctions),
+        ...(parsedSandbox?.placeholderMessages === undefined
+          ? {}
+          : { placeholderMessages: parsedSandbox.placeholderMessages }),
+        sourceEventId: event.id,
+        timestamp: event.timestamp,
+        ...(parsedSandbox?.title !== undefined
+          ? { title: parsedSandbox.title }
+          : fallbackTitle !== undefined
+            ? { title: fallbackTitle }
+            : {}),
+        toolCallId: part.id,
+        type: ChatMessageType.SANDBOX_UI,
+        ...turn,
+      });
+      continue;
+    }
     if (part.type !== "toolCall" || hasAddedTools || tools.length === 0) continue;
     hasAddedTools = true;
     const firstTool = tools[0];
@@ -228,7 +315,7 @@ function readDelta(event: HarnessEvent): (StreamingContent & { contentIndex: num
       typeof event.data.toolCallId !== "string" ||
       typeof event.data.toolName !== "string" ||
       (INTERACTION_TOOL_NAMES.has(event.data.toolName) &&
-        event.data.toolName !== RequestUserInputToolName)
+        !STREAMING_UI_TOOL_NAMES.has(event.data.toolName))
     ) {
       return null;
     }
@@ -395,7 +482,9 @@ function markRunIntermediateMessages(
     if (
       message.turnId !== runId ||
       message.id === finalMessageId ||
-      message.type === ChatMessageType.PLAN_REVIEW
+      message.type === ChatMessageType.PLAN_REVIEW ||
+      message.type === ChatMessageType.GENERATIVE_UI ||
+      message.type === ChatMessageType.SANDBOX_UI
     ) {
       continue;
     }
@@ -1301,6 +1390,35 @@ function projectRunMessages(
                 type: ChatMessageType.PLAN_REVIEW,
               });
             }
+            continue;
+          }
+          if (part.toolName === RenderUiToolName) {
+            const parsedUi = parseStreamingRenderUiArgs(part.argsText);
+            pushMessage({
+              ...(parsedUi.description === undefined ? {} : { description: parsedUi.description }),
+              id: `generative-ui-${part.toolCallId}`,
+              ...(parsedUi.initialState === undefined
+                ? {}
+                : { initialState: parsedUi.initialState }),
+              isStreaming: true,
+              ...(parsedUi.root === undefined ? {} : { root: parsedUi.root }),
+              ...(parsedUi.title === undefined ? {} : { title: parsedUi.title }),
+              toolCallId: part.toolCallId,
+              turnId: activeRunId,
+              type: ChatMessageType.GENERATIVE_UI,
+            });
+            continue;
+          }
+          if (part.toolName === RenderSandboxUiToolName) {
+            const parsedSandbox = parseStreamingSandboxUiArgs(part.argsText);
+            pushMessage({
+              ...parsedSandbox,
+              id: `sandbox-ui-${part.toolCallId}`,
+              isStreaming: true,
+              toolCallId: part.toolCallId,
+              turnId: activeRunId,
+              type: ChatMessageType.SANDBOX_UI,
+            });
             continue;
           }
           if (hasAddedTools || streamingTools.length === 0) continue;

@@ -1,5 +1,9 @@
 import { ChevronRight } from "@gravity-ui/icons";
 import { Disclosure, Separator, toast } from "@heroui/react";
+import {
+  type GenerativeUiNode,
+  GenerativeUiNodeType,
+} from "@pi-harness/agent-runtime/generative-ui";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useReducedMotion } from "motion/react";
 import {
@@ -109,6 +113,7 @@ const ESTIMATED_LINE_HEIGHT_PX = 24;
 const ESTIMATED_CHARS_PER_LINE = 52;
 const ESTIMATED_TEXT_PADDING_PX = 28;
 const MAX_ESTIMATED_ITEM_HEIGHT_PX = 720;
+const MAX_ESTIMATED_GENERATIVE_UI_HEIGHT_PX = 1_400;
 
 function estimateTextHeight(text: string): number {
   if (!text) return ESTIMATED_COMPACT_ITEM_HEIGHT_PX;
@@ -125,6 +130,75 @@ function estimateTextHeight(text: string): number {
   );
 }
 
+function estimateGenerativeUiNodeHeight(node: GenerativeUiNode): number {
+  switch (node.type) {
+    case GenerativeUiNodeType.STACK: {
+      if (node.children.length === 0) return 0;
+      const childHeights = node.children.map(estimateGenerativeUiNodeHeight);
+      if (node.direction === "horizontal") return Math.max(...childHeights);
+      return (
+        childHeights.reduce((sum, height) => sum + height, 0) + (node.children.length - 1) * 12
+      );
+    }
+    case GenerativeUiNodeType.GRID: {
+      if (node.children.length === 0) return 0;
+      const columns = Math.max(1, node.columns ?? 2);
+      let total = 0;
+      for (let index = 0; index < node.children.length; index += columns) {
+        const rowSlice = node.children.slice(index, index + columns);
+        total += Math.max(...rowSlice.map(estimateGenerativeUiNodeHeight));
+        if (index > 0) total += 12;
+      }
+      return total;
+    }
+    case GenerativeUiNodeType.CARD: {
+      const headerHeight = node.title || node.description ? 52 : 0;
+      const bodyHeight = node.children.reduce(
+        (sum, child) => sum + estimateGenerativeUiNodeHeight(child),
+        0,
+      );
+      const gapsHeight = Math.max(0, node.children.length - 1) * 12;
+      const footerHeight = node.footer?.length ? 44 : 0;
+      return 32 + headerHeight + bodyHeight + gapsHeight + footerHeight;
+    }
+    case GenerativeUiNodeType.TABS: {
+      const activeTab =
+        (node.defaultTab ? node.tabs.find((tab) => tab.id === node.defaultTab) : undefined) ??
+        node.tabs[0];
+      const panelHeight = activeTab
+        ? activeTab.children.reduce(
+            (sum, child) => sum + estimateGenerativeUiNodeHeight(child),
+            0,
+          ) +
+          Math.max(0, activeTab.children.length - 1) * 12
+        : 0;
+      return 48 + panelHeight;
+    }
+    case GenerativeUiNodeType.TABLE:
+      return 44 + node.rows.length * 42;
+    case GenerativeUiNodeType.CHART:
+      return (node.title ? 32 : 0) + 236;
+    case GenerativeUiNodeType.STAT:
+      return 86;
+    case GenerativeUiNodeType.LIST:
+      return Math.max(40, node.items.length * 48);
+    case GenerativeUiNodeType.TEXT:
+      return estimateTextHeight(node.content);
+    case GenerativeUiNodeType.INPUT:
+      return node.inputType === "textarea" ? 104 : 64;
+    case GenerativeUiNodeType.SELECT:
+      return 64;
+    case GenerativeUiNodeType.SWITCH:
+      return 48;
+    case GenerativeUiNodeType.BUTTON:
+      return 36;
+    case GenerativeUiNodeType.BADGE:
+      return 28;
+    case GenerativeUiNodeType.DIVIDER:
+      return 12;
+  }
+}
+
 function estimateItemSize(item: ThreadMessageListItem | undefined): number {
   if (!item) return ESTIMATED_COMPACT_ITEM_HEIGHT_PX;
   if (item.kind === "intermediate") return ESTIMATED_COMPACT_ITEM_HEIGHT_PX;
@@ -136,8 +210,15 @@ function estimateItemSize(item: ThreadMessageListItem | undefined): number {
       return estimateTextHeight(message.content);
     case ChatMessageType.PLAN_REVIEW:
       return Math.min(280, estimateTextHeight(message.planMarkdown));
-    case ChatMessageType.GENERATIVE_UI:
-      return 240;
+    case ChatMessageType.GENERATIVE_UI: {
+      if (!message.root) return 140;
+      const headerHeight = message.title || message.description ? 56 : 0;
+      const contentHeight = estimateGenerativeUiNodeHeight(message.root);
+      return Math.min(
+        MAX_ESTIMATED_GENERATIVE_UI_HEIGHT_PX,
+        Math.max(120, headerHeight + contentHeight + 36),
+      );
+    }
     case ChatMessageType.SANDBOX_UI:
       return Math.min(MAX_ESTIMATED_ITEM_HEIGHT_PX, message.initialHeight + 56);
     case ChatMessageType.CODE:
@@ -327,12 +408,25 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
       getScrollElement: () => scrollContainerRef?.current ?? null,
       initialOffset: () => items.reduce((total, item) => total + estimateItemSize(item), 80),
       initialRect: { height: 1, width: 1 },
-      overscan: 5,
+      overscan: 8,
       paddingEnd: 0,
       paddingStart: 40,
       scrollPaddingStart: 40,
       scrollEndThreshold,
+      useFlushSync: false,
     });
+    // 向上回看历史时，视口上方的重型组件（如 HeroUI Table / 图表）在重挂载或两段式测量中
+    // 高度二次变化时，默认规则会因 scrollDirection === "backward" 跳过补偿，导致当前视口跳动。
+    // 这里统一确保严格位于视口上方的条目高度变化始终补偿 scrollTop。
+    useLayoutEffect(() => {
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+        const scrollOffset = (instance.scrollOffset ?? 0) + instance.scrollAdjustments;
+        if (!instance.itemSizeCache.has(item.key)) {
+          return item.start < scrollOffset;
+        }
+        return item.end <= scrollOffset;
+      };
+    }, [virtualizer]);
     const targetMessageId = useMemo(() => {
       if (!searchTarget?.messageEventId) return null;
       const query = searchTarget.query.toLocaleLowerCase();

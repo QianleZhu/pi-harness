@@ -627,6 +627,18 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     [activeRunId, followUpMutation.mutateAsync, sessionId, startMutation.mutateAsync],
   );
 
+  const handleRetryUserMessage = useCallback(
+    (messageEventId: string, prompt: string) =>
+      retryMutation
+        .mutateAsync({
+          messageEventId,
+          prompt,
+          sessionId,
+        })
+        .then(() => undefined),
+    [retryMutation.mutateAsync, sessionId],
+  );
+
   useEffect(() => {
     if (!isSnapshotReady) return;
     queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (sessions) =>
@@ -731,16 +743,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                         workspaceRoot={snapshot.session.workspaceRoot}
                         {...(isSessionRunning
                           ? {}
-                          : {
-                              onRetryUserMessage: (messageEventId: string, prompt: string) =>
-                                retryMutation
-                                  .mutateAsync({
-                                    messageEventId,
-                                    prompt,
-                                    sessionId,
-                                  })
-                                  .then(() => undefined),
-                            })}
+                          : { onRetryUserMessage: handleRetryUserMessage })}
                         {...(searchTarget ? { searchTarget } : {})}
                       />
                     </div>

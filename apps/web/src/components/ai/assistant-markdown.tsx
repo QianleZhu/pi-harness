@@ -3,7 +3,14 @@ import {
   type StreamMarkdownProps,
 } from "@agile-avocation/ui-pro/markdown";
 import { Checkbox, Table } from "@heroui/react";
-import { Children, Fragment, isValidElement, type ReactNode, useContext } from "react";
+import {
+  Children,
+  type CSSProperties,
+  Fragment,
+  isValidElement,
+  type ReactNode,
+  useContext,
+} from "react";
 import type { Components } from "react-markdown";
 import { StreamdownContext, useIsCodeFenceIncomplete } from "streamdown";
 import { cn } from "../../shared/utils/cn";
@@ -93,15 +100,38 @@ const ASSISTANT_MARKDOWN_COMPONENTS = {
     </Table>
   ),
   thead: ({ children }) => {
-    const row = Children.toArray(children)[0];
-    const columns = isValidElement<{ children?: ReactNode }>(row) ? row.props.children : children;
+    const row = Children.toArray(children).find((child) => isValidElement(child));
+    const rawColumns = isValidElement<{ children?: ReactNode }>(row)
+      ? row.props.children
+      : children;
+    const columnElements = Children.toArray(rawColumns).filter((child) =>
+      isValidElement<{ children?: ReactNode; style?: CSSProperties }>(child),
+    );
 
-    return <Table.Header>{columns}</Table.Header>;
+    return (
+      <Table.Header>
+        {columnElements.map((col, index) => (
+          <Table.Column
+            className="!border-0 !px-4 !py-2.5"
+            id={`col-${index}`}
+            isRowHeader={index === 0}
+            key={col.key ?? `col-${index}`}
+            {...(col.props.style === undefined ? {} : { style: col.props.style })}
+          >
+            <SearchHighlightedText>{col.props.children}</SearchHighlightedText>
+          </Table.Column>
+        ))}
+      </Table.Header>
+    );
   },
   tbody: ({ children }) => <Table.Body>{children}</Table.Body>,
   tr: ({ children }) => <Table.Row>{children}</Table.Row>,
   th: ({ children, style }) => (
-    <Table.Column className="!border-0 !px-4 !py-2.5" {...(style === undefined ? {} : { style })}>
+    <Table.Column
+      className="!border-0 !px-4 !py-2.5"
+      isRowHeader
+      {...(style === undefined ? {} : { style })}
+    >
       <SearchHighlightedText>{children}</SearchHighlightedText>
     </Table.Column>
   ),

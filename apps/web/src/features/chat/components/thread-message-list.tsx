@@ -21,6 +21,7 @@ import {
   useState,
 } from "react";
 import { AssistantMarkdownLinkProvider } from "../../../components/ai/assistant-markdown-link";
+import { getCachedSandboxHeight } from "../../../components/ai/sandbox-ui/sandbox-height-cache";
 import { SearchHighlightProvider } from "../../../components/ui/search-highlighted-text";
 import { type ChatMessage, ChatMessageType } from "../data/chat";
 import { useOpenWorkspacePath } from "../hooks/use-open-workspace-path";
@@ -220,7 +221,8 @@ function estimateItemSize(item: ThreadMessageListItem | undefined): number {
       );
     }
     case ChatMessageType.SANDBOX_UI:
-      return Math.min(MAX_ESTIMATED_ITEM_HEIGHT_PX, message.initialHeight + 56);
+      // 复用 iframe 上次实测高度，虚拟行挂载后由 measureElement 接管。
+      return (getCachedSandboxHeight(message.id) ?? message.initialHeight) + 56;
     case ChatMessageType.CODE:
       return estimateTextHeight(message.code);
     default:

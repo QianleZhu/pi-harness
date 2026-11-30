@@ -3,6 +3,7 @@
 import { ChatMessage as ChatMessagePrimitive, TextShimmer } from "@agile-avocation/ui-pro";
 import { Code } from "@gravity-ui/icons";
 import { Card } from "@heroui/react";
+import { SandboxUi } from "../../../../components/ai/sandbox-ui/sandbox-ui";
 import type { ChatSandboxUiMessage } from "../../data/chat";
 
 export interface SandboxUiThreadMessageProps {
@@ -10,7 +11,8 @@ export interface SandboxUiThreadMessageProps {
   onSendPrompt?: (prompt: string) => Promise<void>;
 }
 
-export function SandboxUiThreadMessage({ message }: SandboxUiThreadMessageProps) {
+/** 将会话沙箱消息和现有发送动作交给独立的 iframe 渲染器。 */
+export function SandboxUiThreadMessage({ message, onSendPrompt }: SandboxUiThreadMessageProps) {
   const title = message.title ?? "沙箱交互视图";
   const placeholder = message.placeholderMessages?.at(-1);
   const stageText = message.isStreaming
@@ -29,19 +31,18 @@ export function SandboxUiThreadMessage({ message }: SandboxUiThreadMessageProps)
           <Card.Header className="flex-row items-center gap-2 px-4 py-3">
             <Code aria-hidden className="size-4 shrink-0 text-accent" />
             <Card.Title className="text-sm font-medium">{title}</Card.Title>
-            {stageText ? (
+            {stageText && message.html ? (
               <TextShimmer className="ml-auto text-xs leading-none">{stageText}</TextShimmer>
             ) : null}
           </Card.Header>
           <Card.Content className="px-4 pb-4">
-            <div
-              className="flex w-full items-center justify-center rounded-xl bg-surface text-xs text-muted"
-              style={{ minHeight: `${Math.min(message.initialHeight, 240)}px` }}
-            >
-              {message.html
-                ? `沙箱资源已就绪（HTML ${message.html.length} 字符${message.css ? ` / CSS ${message.css.length} 字符` : ""}）`
-                : "等待沙箱内容…"}
-            </div>
+            <SandboxUi
+              {...message}
+              cacheKey={message.id}
+              title={title}
+              {...(stageText ? { stageText } : {})}
+              {...(onSendPrompt ? { onSendPrompt } : {})}
+            />
           </Card.Content>
         </Card>
       </ChatMessagePrimitive.Body>

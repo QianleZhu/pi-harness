@@ -23,6 +23,7 @@ export const SandboxClientMessageType = {
   CALL: "call",
   ERROR: "error",
   READY: "ready",
+  RENDERED: "rendered",
   RESIZE: "resize",
 } as const;
 
@@ -38,7 +39,12 @@ export type SandboxBridgeMethod = (typeof SandboxBridgeMethod)[keyof typeof Sand
 
 export type SandboxClientMessage =
   | { readonly type: typeof SandboxClientMessageType.READY }
-  | { readonly height: number; readonly type: typeof SandboxClientMessageType.RESIZE }
+  | {
+      readonly height: number;
+      readonly type:
+        | typeof SandboxClientMessageType.RENDERED
+        | typeof SandboxClientMessageType.RESIZE;
+    }
   | { readonly message: string; readonly type: typeof SandboxClientMessageType.ERROR }
   | {
       readonly arg: string;
@@ -165,16 +171,19 @@ function buildSharedBridgeScript(): string {
   function postToHost(payload) {
     window.parent.postMessage(Object.assign(payload, { channel: CHANNEL, token: TOKEN }), "*");
   }
+  // 测量正文而非根元素，让内容缩短时也能缩小外层卡片。
+  function measureHeight() {
+    var body = document.body;
+    var style = getComputedStyle(body);
+    var height = Math.ceil(body.scrollHeight + (parseFloat(style.marginTop) || 0)
+      + (parseFloat(style.marginBottom) || 0));
+    return Math.min(${MAX_SANDBOX_UI_HEIGHT}, Math.max(${MIN_SANDBOX_UI_HEIGHT}, height));
+  }
   function scheduleMeasure() {
     if (measureFrame) return;
     measureFrame = requestAnimationFrame(function () {
       measureFrame = 0;
-      var body = document.body;
-      var style = getComputedStyle(body);
-      var height = Math.ceil(body.scrollHeight + (parseFloat(style.marginTop) || 0)
-        + (parseFloat(style.marginBottom) || 0));
-      height = Math.min(${MAX_SANDBOX_UI_HEIGHT}, Math.max(${MIN_SANDBOX_UI_HEIGHT}, height));
-      // 同一帧只同步一次，避免父行调整后触发重复布局。
+      var height = measureHeight();
       if (height === lastHeight) return;
       lastHeight = height;
       postToHost({ type: "resize", height: height });
@@ -294,14 +303,15 @@ export function buildPreviewSandboxSrcDoc({
 
   return [
     "<!doctype html>",
-    "<html>",
+    // 根节点行内样式不会随流式更新被替换，正文高度由外层卡片负责。
+    '<html style="overflow: hidden !important">',
     "<head>",
     '<meta charset="utf-8" />',
     `<meta http-equiv="Content-Security-Policy" content="${buildSandboxCsp(token, false)}" />`,
     buildBaseStyleTag(themeTokens),
     `<script data-pi-bridge="true" nonce="${token}">${previewBootstrap}</script>`,
     "</head>",
-    "<body></body>",
+    '<body style="overflow: hidden !important"></body>',
     "</html>",
   ].join("\n");
 }
@@ -314,6 +324,8 @@ function buildFinalBridgeScript(token: string): string {
   var pendingCalls = Object.create(null);
   var callSeq = 0;
   var hasExecuted = false;
+  var initializationFailed = false;
+  var initializationTasks = null;
   ${buildSharedBridgeScript()}
 
   function formatError(err) {
@@ -325,6 +337,12 @@ function buildFinalBridgeScript(token: string): string {
     } catch (_e) {
       return "沙箱脚本执行异常";
     }
+  }
+
+  // 同步异常与异步初始化拒绝使用同一条上报路径。
+  function reportError(error) {
+    initializationFailed = true;
+    postToHost({ type: "error", message: formatError(error) });
   }
 
   function invokeHost(method, arg) {
@@ -370,22 +388,21 @@ function buildFinalBridgeScript(token: string): string {
       },
       copyText: function (text) {
         return invokeHost("copyText", text);
+      },
+      // 生成脚本在初始化时登记必须完成的异步工作，后续交互独立执行。
+      waitUntil: function (task) {
+        if (!initializationTasks) throw new Error("请在初始化脚本中调用 piSandbox.waitUntil");
+        initializationTasks.push(Promise.resolve(task));
       }
     })
   });
 
   window.addEventListener("error", function (event) {
-    postToHost({
-      type: "error",
-      message: formatError(event.error || event.message)
-    });
+    reportError(event.error || event.message);
   });
 
   window.addEventListener("unhandledrejection", function (event) {
-    postToHost({
-      type: "error",
-      message: formatError(event.reason)
-    });
+    reportError(event.reason);
   });
 
   window.addEventListener("message", function (event) {
@@ -408,6 +425,7 @@ function buildFinalBridgeScript(token: string): string {
 
     if (data.type === "final:exec" && !hasExecuted && Array.isArray(data.scripts)) {
       hasExecuted = true;
+      initializationTasks = [];
       // 使用 nonce 脚本执行，让 CSP 保持禁止 eval 和文档内联事件。
       for (var code of data.scripts) {
         var script = document.createElement("script");
@@ -416,7 +434,17 @@ function buildFinalBridgeScript(token: string): string {
         document.head.appendChild(script);
         script.remove();
       }
-      scheduleMeasure();
+      var tasks = initializationTasks;
+      initializationTasks = null;
+      // 等待必要的异步初始化，再在浏览器渲染帧中测量并通知宿主切换。
+      Promise.all(tasks).then(function () {
+        requestAnimationFrame(function () {
+          if (initializationFailed) return;
+          var height = measureHeight();
+          lastHeight = height;
+          postToHost({ type: "rendered", height: height });
+        });
+      }, reportError);
     }
   });
 
@@ -466,11 +494,12 @@ export function parseSandboxClientMessage(
   switch (data.type) {
     case SandboxClientMessageType.READY:
       return { type: SandboxClientMessageType.READY };
+    case SandboxClientMessageType.RENDERED:
     case SandboxClientMessageType.RESIZE:
       if (typeof data.height !== "number" || !Number.isFinite(data.height)) return null;
       return {
         height: clampSandboxHeight(Math.ceil(data.height)),
-        type: SandboxClientMessageType.RESIZE,
+        type: data.type,
       };
     case SandboxClientMessageType.ERROR:
       if (typeof data.message !== "string") return null;

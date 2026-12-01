@@ -1,6 +1,6 @@
 "use client";
 
-import { ChatMessage as ChatMessagePrimitive, TextShimmer } from "@agile-avocation/ui-pro";
+import { ChatMessage as ChatMessagePrimitive } from "@agile-avocation/ui-pro";
 import { Code } from "@gravity-ui/icons";
 import { Card } from "@heroui/react";
 import { SandboxUi } from "../../../../components/ai/sandbox-ui/sandbox-ui";
@@ -31,9 +31,6 @@ export function SandboxUiThreadMessage({ message, onSendPrompt }: SandboxUiThrea
           <Card.Header className="flex-row items-center gap-2 px-4 py-3">
             <Code aria-hidden className="size-4 shrink-0 text-accent" />
             <Card.Title className="text-sm font-medium">{title}</Card.Title>
-            {stageText && message.html ? (
-              <TextShimmer className="ml-auto text-xs leading-none">{stageText}</TextShimmer>
-            ) : null}
           </Card.Header>
           <Card.Content className="px-4 pb-4">
             <SandboxUi

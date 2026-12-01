@@ -5,6 +5,7 @@ packages:
 
 catalog:
   "@modelcontextprotocol/client": 2.0.0
+  "@playwright/mcp": 0.0.86
   "@anthropic-ai/sandbox-runtime": 0.0.83
   "@biomejs/biome": ^2.2.0
   "@earendil-works/pi-agent-core": ^0.85.1

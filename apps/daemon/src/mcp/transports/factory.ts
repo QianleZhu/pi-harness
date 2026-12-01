@@ -37,7 +37,7 @@ export function createMcpTransportFactory(
               deniedDomains: sandboxPolicy.network.deniedDomains,
               isWorkspaceWritable: sandboxPolicy.profile === SandboxProfile.WORKSPACE_WRITE,
               protectedPaths,
-              readPaths: [launch.command],
+              readPaths: launch.readPaths,
               signal,
               workspaceRoot: context.workspaceRoot,
             },

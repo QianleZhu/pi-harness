@@ -1,0 +1,10 @@
+id: playwright
+displayName: Playwright MCP
+apiUrl: https://localhost.invalid
+description: 通过 Playwright 浏览网页、读取页面结构并验证交互。
+category: developer
+type: none
+gateway:
+  allowedPaths:
+    - '^/$'
+skills: []

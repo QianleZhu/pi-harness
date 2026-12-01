@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { resolveComputerUseHelperPath } from "@pi-harness/computer-use";
 import { McpAuthMode, McpTransport } from "../../schemas/mcp.js";
@@ -18,6 +19,26 @@ const MCP_EXECUTABLE_DIRECTORIES = [
   "/bin",
 ];
 
+const PLAYWRIGHT_MCP_COMMAND = "pi-playwright-mcp";
+const PLAYWRIGHT_MCP_SERVER_NAME = "__pi_plugin_app__:playwright:playwright";
+
+/** 从 daemon 依赖解析官方 CLI 和它在 stdio 沙箱中需要读取的包目录。 */
+function resolvePlaywrightMcp() {
+  const require = createRequire(import.meta.url);
+  const manifest = require.resolve("@playwright/mcp/package.json");
+  const requireFromMcp = createRequire(manifest);
+  const directory = dirname(manifest);
+  return {
+    cli: join(directory, "cli.js"),
+    readPaths: [
+      directory,
+      dirname(requireFromMcp.resolve("playwright/package.json")),
+      dirname(requireFromMcp.resolve("playwright-core/package.json")),
+    ],
+  };
+}
+
+/** 校验工作区和可执行文件，生成 stdio 传输层的启动参数。 */
 export async function prepareMcpProcessLaunch(
   context: McpConnectionContext,
   signal: AbortSignal,
@@ -34,17 +55,24 @@ export async function prepareMcpProcessLaunch(
   let cwd: string;
   let command: string | undefined;
   const hasHostAccess = isComputerUseMcpServer(context.server);
+  const isPlaywrightPlugin =
+    context.server.name === PLAYWRIGHT_MCP_SERVER_NAME && config.command === PLAYWRIGHT_MCP_COMMAND;
+  let playwright: ReturnType<typeof resolvePlaywrightMcp> | undefined;
   try {
     cwd = await realpath(context.workspaceRoot);
     if (cwd !== resolve(context.workspaceRoot)) throw new Error("workspace identity changed");
     if (!(await stat(cwd)).isDirectory()) throw new Error("invalid workspace");
-    const candidates = hasHostAccess
-      ? [resolveComputerUseHelperPath(), join(dirname(process.execPath), config.command)]
-      : isAbsolute(config.command)
-        ? [config.command]
-        : config.command.includes("/")
-          ? []
-          : MCP_EXECUTABLE_DIRECTORIES.map((path) => join(path, config.command));
+    // 使用 daemon 自身的 Node，兼容独立部署和 Tauri 随附的 Node。
+    if (isPlaywrightPlugin) playwright = resolvePlaywrightMcp();
+    const candidates = playwright
+      ? [process.execPath]
+      : hasHostAccess
+        ? [resolveComputerUseHelperPath(), join(dirname(process.execPath), config.command)]
+        : isAbsolute(config.command)
+          ? [config.command]
+          : config.command.includes("/")
+            ? []
+            : MCP_EXECUTABLE_DIRECTORIES.map((path) => join(path, config.command));
     for (const candidate of candidates) {
       try {
         const resolved = await realpath(candidate);
@@ -74,8 +102,9 @@ export async function prepareMcpProcessLaunch(
   return {
     commandId: `mcp:${context.server.id}:${context.ownerId}`,
     command,
-    args: [...config.args],
+    args: playwright ? [playwright.cli, ...config.args] : [...config.args],
     cwd,
+    readPaths: [command, ...(playwright?.readPaths ?? [])],
     environment: {
       PATH: MCP_EXECUTABLE_DIRECTORIES.join(delimiter),
       LANG: "en_US.UTF-8",

@@ -1,0 +1,21 @@
+{
+  "apps": {
+    "playwright": {
+      "displayName": "Playwright MCP",
+      "description": "使用独立的无头 Chrome 浏览网页、操作表单和截图。需要在 daemon 所在机器上安装 Google Chrome。",
+      "mcpServer": {
+        "type": "stdio",
+        "command": "pi-playwright-mcp",
+        "args": [
+          "--browser",
+          "chrome",
+          "--headless",
+          "--isolated",
+          "--snapshot-mode",
+          "none",
+          "--no-webmcp"
+        ]
+      }
+    }
+  }
+}

@@ -28,6 +28,7 @@ export interface McpProcessLaunch {
   command: string;
   args: readonly string[];
   cwd: string;
+  readPaths: readonly string[];
   environment: Readonly<Record<string, string>>;
   credentials: Readonly<Record<string, string>>;
   hasHostAccess: boolean;

@@ -40,6 +40,14 @@ Computer Use 插件提供本机原生 MCP App 和操作 Skill。它要求 macOS 
 
 连接采用标准 `initialize → notifications/initialized` 握手，使用 SDK 默认的 2025 系列协议协商。当前连接范围不包含仅支持 2026 `server/discover` 现代协议的服务器。已保存的自定义 Header 自动用于同源连接与工具请求。
 
+### Playwright MCP
+
+在 daemon 所在机器上安装标准位置的 Google Chrome，然后打开 **设置 → 插件 → Playwright MCP**，安装插件并开启同名 App。连接测试只发现工具目录，浏览器在首次需要操作页面时启动。
+
+会话中可要求 Agent 使用 Playwright 打开页面、用 `browser_snapshot` 读取可访问性快照、填写表单或截图。每个会话使用独立的无头浏览器配置，浏览器关闭后会清除登录状态。截图默认保存到工作区的 `.playwright-mcp/`，需要允许工作区写入。工具调用遵循当前审批模式。
+
+[Playwright MCP 官方文档](https://github.com/microsoft/playwright-mcp)
+
 ## 授权与状态
 
 - 保存配置不会启动服务器。连接信任与工具调用批准是两个独立动作。

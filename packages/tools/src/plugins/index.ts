@@ -4,6 +4,7 @@ import type { PluginDefinition } from "./types.js";
 
 const BUILT_IN_PLUGIN_IDS = [
   "computer-use",
+  "playwright",
   "vercel",
   "github",
   "google",

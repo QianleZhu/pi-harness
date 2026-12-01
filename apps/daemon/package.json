@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/client": "catalog:",
+    "@playwright/mcp": "catalog:",
     "@fastify/cors": "catalog:",
     "@fastify/static": "catalog:",
     "@pi-harness/agent-runtime": "workspace:*",

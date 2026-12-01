@@ -6,6 +6,7 @@ import {
   type GenerativeUiChartDatum,
   GenerativeUiChartType,
 } from "@pi-harness/agent-runtime/generative-ui";
+import { memo, useMemo } from "react";
 
 const PIE_SERIES_COLORS = [
   "var(--accent)",
@@ -21,8 +22,15 @@ export interface GenerativeUiChartProps {
   title?: string;
 }
 
-export function GenerativeUiChart({ chartType, data, title }: GenerativeUiChartProps) {
-  const chartData = data.map((item) => ({ label: item.label, value: item.value }));
+export const GenerativeUiChart = memo(function GenerativeUiChart({
+  chartType,
+  data,
+  title,
+}: GenerativeUiChartProps) {
+  const chartData = useMemo(
+    () => data.map((item) => ({ label: item.label, value: item.value })),
+    [data],
+  );
 
   if (chartData.length === 0) {
     return (
@@ -141,4 +149,4 @@ export function GenerativeUiChart({ chartType, data, title }: GenerativeUiChartP
       )}
     </figure>
   );
-}
+});

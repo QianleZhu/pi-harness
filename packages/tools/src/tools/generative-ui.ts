@@ -233,8 +233,12 @@ export const MIN_SANDBOX_UI_HEIGHT = 120;
 export const MAX_SANDBOX_UI_HEIGHT = 1_200;
 
 const VALID_NODE_TYPES = new Set<string>(Object.values(GenerativeUiNodeType));
+const VALID_NODE_TYPE_LIST = Object.values(GenerativeUiNodeType).join("/");
 const VALID_TONES = new Set<string>(Object.values(GenerativeUiTone));
 const VALID_CHART_TYPES = new Set<string>(Object.values(GenerativeUiChartType));
+const MAX_DIAGNOSTIC_ERRORS = 5;
+
+export type ParseRenderUiResult = { data: RenderUiData; ok: true } | { error: string; ok: false };
 
 function isStateValue(value: unknown): value is GenerativeUiStateValue {
   return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
@@ -274,7 +278,13 @@ function parseAction(value: unknown): GenerativeUiAction | null {
 }
 
 interface ParseTreeBudget {
+  errors?: string[];
   nodeCount: number;
+}
+
+function recordDiagnostic(budget: ParseTreeBudget, message: string): void {
+  if (!budget.errors || budget.errors.length >= MAX_DIAGNOSTIC_ERRORS) return;
+  budget.errors.push(message);
 }
 
 function parseNodeArray(
@@ -282,11 +292,22 @@ function parseNodeArray(
   depth: number,
   budget: ParseTreeBudget,
   allowPartial: boolean,
+  parentPath: string,
 ): GenerativeUiNode[] {
-  if (!Array.isArray(value)) return [];
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    recordDiagnostic(budget, `${parentPath}: 必须是节点数组`);
+    return [];
+  }
   const nodes: GenerativeUiNode[] = [];
-  for (const item of value) {
-    const parsed = parseGenerativeUiNode(item, depth, budget, allowPartial);
+  for (const [index, item] of value.entries()) {
+    const parsed = parseGenerativeUiNode(
+      item,
+      depth,
+      budget,
+      allowPartial,
+      `${parentPath}[${index}]`,
+    );
     if (parsed) nodes.push(parsed);
   }
   return nodes;
@@ -297,15 +318,26 @@ function parseGenerativeUiNode(
   depth: number,
   budget: ParseTreeBudget,
   allowPartial: boolean,
+  path: string,
 ): GenerativeUiNode | null {
-  if (
-    !isPlainObject(value) ||
-    typeof value.type !== "string" ||
-    !VALID_NODE_TYPES.has(value.type)
-  ) {
+  if (!isPlainObject(value)) {
+    recordDiagnostic(budget, `${path}: 节点必须是 JSON 对象`);
     return null;
   }
-  if (depth > MAX_GENERATIVE_UI_DEPTH || budget.nodeCount >= MAX_GENERATIVE_UI_NODES) {
+  if (typeof value.type !== "string" || !VALID_NODE_TYPES.has(value.type)) {
+    const actualType = typeof value.type === "string" ? JSON.stringify(value.type) : "缺失";
+    recordDiagnostic(
+      budget,
+      `${path}: 不支持的节点类型 ${actualType}（合法类型：${VALID_NODE_TYPE_LIST}）`,
+    );
+    return null;
+  }
+  if (depth > MAX_GENERATIVE_UI_DEPTH) {
+    recordDiagnostic(budget, `${path}: 组件嵌套深度超过上限（最大 ${MAX_GENERATIVE_UI_DEPTH} 层）`);
+    return null;
+  }
+  if (budget.nodeCount >= MAX_GENERATIVE_UI_NODES) {
+    recordDiagnostic(budget, `${path}: 节点总数超过上限（最大 ${MAX_GENERATIVE_UI_NODES} 个）`);
     return null;
   }
   budget.nodeCount += 1;
@@ -314,7 +346,13 @@ function parseGenerativeUiNode(
 
   switch (value.type) {
     case GenerativeUiNodeType.STACK: {
-      const children = parseNodeArray(value.children, depth + 1, budget, allowPartial);
+      const children = parseNodeArray(
+        value.children,
+        depth + 1,
+        budget,
+        allowPartial,
+        `${path}.children`,
+      );
       const direction =
         value.direction === "horizontal" || value.direction === "vertical"
           ? value.direction
@@ -339,7 +377,13 @@ function parseGenerativeUiNode(
       };
     }
     case GenerativeUiNodeType.GRID: {
-      const children = parseNodeArray(value.children, depth + 1, budget, allowPartial);
+      const children = parseNodeArray(
+        value.children,
+        depth + 1,
+        budget,
+        allowPartial,
+        `${path}.children`,
+      );
       const columns =
         value.columns === 1 || value.columns === 2 || value.columns === 3 || value.columns === 4
           ? value.columns
@@ -355,8 +399,20 @@ function parseGenerativeUiNode(
       };
     }
     case GenerativeUiNodeType.CARD: {
-      const children = parseNodeArray(value.children, depth + 1, budget, allowPartial);
-      const footer = parseNodeArray(value.footer, depth + 1, budget, allowPartial);
+      const children = parseNodeArray(
+        value.children,
+        depth + 1,
+        budget,
+        allowPartial,
+        `${path}.children`,
+      );
+      const footer = parseNodeArray(
+        value.footer,
+        depth + 1,
+        budget,
+        allowPartial,
+        `${path}.footer`,
+      );
       const title = readOptionalString(value.title);
       const description = readOptionalString(value.description);
       return {
@@ -372,18 +428,33 @@ function parseGenerativeUiNode(
       const tabs: GenerativeUiTabItem[] = [];
       if (Array.isArray(value.tabs)) {
         for (const [index, tab] of value.tabs.entries()) {
-          if (!isPlainObject(tab)) continue;
+          if (!isPlainObject(tab)) {
+            recordDiagnostic(budget, `${path}.tabs[${index}]: 必须是对象`);
+            continue;
+          }
           const label = readOptionalString(tab.label);
-          if (!label && !allowPartial) continue;
+          if (!label && !allowPartial) {
+            recordDiagnostic(budget, `${path}.tabs[${index}].label: 必须为非空字符串`);
+            continue;
+          }
           const tabId = readOptionalString(tab.id) ?? `tab-${index}`;
           tabs.push({
-            children: parseNodeArray(tab.children, depth + 1, budget, allowPartial),
+            children: parseNodeArray(
+              tab.children,
+              depth + 1,
+              budget,
+              allowPartial,
+              `${path}.tabs[${index}].children`,
+            ),
             id: tabId,
             label: label ?? `选项 ${index + 1}`,
           });
         }
       }
-      if (tabs.length === 0 && !allowPartial) return null;
+      if (tabs.length === 0 && !allowPartial) {
+        recordDiagnostic(budget, `${path}.tabs: 至少需要 1 个包含非空 label 的选项卡`);
+        return null;
+      }
       const defaultTab = readOptionalString(value.defaultTab);
       return {
         ...idProp,
@@ -396,7 +467,10 @@ function parseGenerativeUiNode(
       return { ...idProp, type: GenerativeUiNodeType.DIVIDER };
     case GenerativeUiNodeType.TEXT: {
       const content = typeof value.content === "string" ? value.content : "";
-      if (!content && !allowPartial) return null;
+      if (!content && !allowPartial) {
+        recordDiagnostic(budget, `${path}.content: 必须为非空字符串`);
+        return null;
+      }
       const variant =
         value.variant === "heading" ||
         value.variant === "subheading" ||
@@ -414,7 +488,10 @@ function parseGenerativeUiNode(
     }
     case GenerativeUiNodeType.BADGE: {
       const label = readOptionalString(value.label);
-      if (!label) return null;
+      if (!label) {
+        recordDiagnostic(budget, `${path}.label: 必须为非空字符串`);
+        return null;
+      }
       const color = parseTone(value.color);
       return {
         ...idProp,
@@ -429,7 +506,10 @@ function parseGenerativeUiNode(
         typeof value.value === "string" || typeof value.value === "number"
           ? String(value.value)
           : undefined;
-      if (!label || statValue === undefined) return null;
+      if (!label || statValue === undefined) {
+        recordDiagnostic(budget, `${path}: stat 必须提供非空 label 与 string/number 类型的 value`);
+        return null;
+      }
       const change = readOptionalString(value.change);
       const description = readOptionalString(value.description);
       const trend =
@@ -464,7 +544,10 @@ function parseGenerativeUiNode(
           });
         }
       }
-      if (items.length === 0 && !allowPartial) return null;
+      if (items.length === 0 && !allowPartial) {
+        recordDiagnostic(budget, `${path}.items: 至少需要 1 个包含非空 title 的列表项`);
+        return null;
+      }
       return { ...idProp, items, type: GenerativeUiNodeType.LIST };
     }
     case GenerativeUiNodeType.TABLE: {
@@ -488,7 +571,10 @@ function parseGenerativeUiNode(
           rows.push(nextRow);
         }
       }
-      if (columns.length === 0 && !allowPartial) return null;
+      if (columns.length === 0 && !allowPartial) {
+        recordDiagnostic(budget, `${path}.columns: 至少需要 1 个包含非空 key 与 label 的列定义`);
+        return null;
+      }
       return { ...idProp, columns, rows, type: GenerativeUiNodeType.TABLE };
     }
     case GenerativeUiNodeType.CHART: {
@@ -505,7 +591,13 @@ function parseGenerativeUiNode(
           }
         }
       }
-      if (data.length === 0 && !allowPartial) return null;
+      if (data.length === 0 && !allowPartial) {
+        recordDiagnostic(
+          budget,
+          `${path}.data: 至少需要 1 个包含 string label 与 number value 的数据点`,
+        );
+        return null;
+      }
       const title = readOptionalString(value.title);
       return {
         ...idProp,
@@ -517,7 +609,10 @@ function parseGenerativeUiNode(
     }
     case GenerativeUiNodeType.INPUT: {
       const fieldKey = readOptionalString(value.fieldKey);
-      if (!fieldKey) return null;
+      if (!fieldKey) {
+        recordDiagnostic(budget, `${path}.fieldKey: 必须为非空字符串`);
+        return null;
+      }
       const label = readOptionalString(value.label);
       const placeholder = readOptionalString(value.placeholder);
       const inputType =
@@ -535,7 +630,10 @@ function parseGenerativeUiNode(
     }
     case GenerativeUiNodeType.SELECT: {
       const fieldKey = readOptionalString(value.fieldKey);
-      if (!fieldKey) return null;
+      if (!fieldKey) {
+        recordDiagnostic(budget, `${path}.fieldKey: 必须为非空字符串`);
+        return null;
+      }
       const options: GenerativeUiSelectOption[] = [];
       if (Array.isArray(value.options)) {
         for (const option of value.options) {
@@ -545,7 +643,10 @@ function parseGenerativeUiNode(
           if (optionValue && optionLabel) options.push({ label: optionLabel, value: optionValue });
         }
       }
-      if (options.length === 0 && !allowPartial) return null;
+      if (options.length === 0 && !allowPartial) {
+        recordDiagnostic(budget, `${path}.options: 至少需要 1 个包含非空 value 与 label 的选项`);
+        return null;
+      }
       const label = readOptionalString(value.label);
       const placeholder = readOptionalString(value.placeholder);
       return {
@@ -560,7 +661,10 @@ function parseGenerativeUiNode(
     case GenerativeUiNodeType.SWITCH: {
       const fieldKey = readOptionalString(value.fieldKey);
       const label = readOptionalString(value.label);
-      if (!fieldKey || !label) return null;
+      if (!fieldKey || !label) {
+        recordDiagnostic(budget, `${path}: switch 必须提供非空 fieldKey 与 label`);
+        return null;
+      }
       const description = readOptionalString(value.description);
       return {
         ...idProp,
@@ -573,7 +677,17 @@ function parseGenerativeUiNode(
     case GenerativeUiNodeType.BUTTON: {
       const label = readOptionalString(value.label);
       const action = parseAction(value.action);
-      if (!label || (!action && !allowPartial)) return null;
+      if (!label) {
+        recordDiagnostic(budget, `${path}.label: 必须为非空字符串`);
+        return null;
+      }
+      if (!action && !allowPartial) {
+        recordDiagnostic(
+          budget,
+          `${path}.action: 必须为合法的 send_prompt（含 prompt）、set_state（含 fieldKey/value）或 copy（含 text）对象`,
+        );
+        return null;
+      }
       const variant =
         value.variant === "primary" ||
         value.variant === "secondary" ||
@@ -611,7 +725,7 @@ export function parseInitialState(value: unknown): GenerativeUiStateMap | undefi
 export function parseRenderUiData(value: unknown, allowPartial = false): RenderUiData | null {
   if (!isPlainObject(value)) return null;
   const budget: ParseTreeBudget = { nodeCount: 0 };
-  const root = parseGenerativeUiNode(value.root, 0, budget, allowPartial);
+  const root = parseGenerativeUiNode(value.root, 0, budget, allowPartial, "root");
   if (!root) return null;
   const title = readOptionalString(value.title);
   const description = readOptionalString(value.description);
@@ -621,6 +735,38 @@ export function parseRenderUiData(value: unknown, allowPartial = false): RenderU
     ...(initialState === undefined ? {} : { initialState }),
     root,
     ...(title === undefined ? {} : { title }),
+  };
+}
+
+/**
+ * 严格校验 `render_ui` 参数并输出精确到节点路径的诊断信息，供工具报错返回给模型自纠。
+ */
+export function parseRenderUiDataWithDiagnostics(value: unknown): ParseRenderUiResult {
+  if (!isPlainObject(value)) {
+    return { error: "参数必须是 JSON 对象", ok: false };
+  }
+  const errors: string[] = [];
+  const budget: ParseTreeBudget = { errors, nodeCount: 0 };
+  const root = parseGenerativeUiNode(value.root, 0, budget, false, "root");
+  if (!root || errors.length > 0) {
+    return {
+      error:
+        errors.slice(0, 3).join("；") ||
+        "root 必须包含合法的预置组件节点树且不超过最大深度或节点上限",
+      ok: false,
+    };
+  }
+  const title = readOptionalString(value.title);
+  const description = readOptionalString(value.description);
+  const initialState = parseInitialState(value.initialState);
+  return {
+    data: {
+      ...(description === undefined ? {} : { description }),
+      ...(initialState === undefined ? {} : { initialState }),
+      root,
+      ...(title === undefined ? {} : { title }),
+    },
+    ok: true,
   };
 }
 
@@ -727,16 +873,16 @@ export function createRenderUiTool(): AgentTool<typeof RenderUiParameters, Rende
     name: RenderUiToolName,
     parameters: RenderUiParameters,
     async execute(_toolCallId, input) {
-      const parsed = parseRenderUiData(input, false);
-      if (!parsed) {
-        throw new Error(
-          "render_ui 参数无效：root 必须包含合法的预置组件节点树且不超过最大深度或节点上限。",
-        );
+      const parsed = parseRenderUiDataWithDiagnostics(input);
+      if (!parsed.ok) {
+        throw new Error(`render_ui 参数无效：${parsed.error}`);
       }
-      const summary = parsed.title ? `已渲染交互界面：${parsed.title}` : "已渲染交互界面。";
+      const summary = parsed.data.title
+        ? `已渲染交互界面：${parsed.data.title}`
+        : "已渲染交互界面。";
       return {
         content: [{ text: summary, type: "text" }],
-        details: parsed,
+        details: parsed.data,
       };
     },
   };

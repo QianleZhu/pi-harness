@@ -24,6 +24,10 @@ import {
   GenerativeUiNodeRenderer,
   type GenerativeUiRenderContext,
 } from "./generative-ui-node-renderer";
+import {
+  getCachedGenerativeUiEntry,
+  setCachedGenerativeUiField,
+} from "./generative-ui-state-cache";
 
 interface GenerativeUiErrorBoundaryProps {
   children: ReactNode;
@@ -82,6 +86,7 @@ class GenerativeUiErrorBoundary extends Component<
 }
 
 export interface GenerativeUiSurfaceProps {
+  cacheKey?: string;
   description?: string;
   initialState?: GenerativeUiStateMap;
   isStreaming?: boolean;
@@ -91,6 +96,7 @@ export interface GenerativeUiSurfaceProps {
 }
 
 export const GenerativeUiSurface = memo(function GenerativeUiSurface({
+  cacheKey,
   description,
   initialState,
   isStreaming = false,
@@ -98,8 +104,12 @@ export const GenerativeUiSurface = memo(function GenerativeUiSurface({
   root,
   title,
 }: GenerativeUiSurfaceProps) {
-  const [state, setState] = useState<GenerativeUiStateMap>(() => ({ ...initialState }));
-  const dirtyKeysRef = useRef<Set<string>>(new Set());
+  const cachedEntry = cacheKey ? getCachedGenerativeUiEntry(cacheKey) : undefined;
+  const [state, setState] = useState<GenerativeUiStateMap>(() => ({
+    ...initialState,
+    ...cachedEntry?.state,
+  }));
+  const dirtyKeysRef = useRef<Set<string>>(new Set(cachedEntry?.dirtyKeys ?? []));
 
   // 流式阶段 initialState 可能逐步补全：只合并用户尚未手动改动过的字段。
   useEffect(() => {
@@ -118,25 +128,30 @@ export const GenerativeUiSurface = memo(function GenerativeUiSurface({
     });
   }, [initialState]);
 
-  const handleStateChange = useCallback((fieldKey: string, value: GenerativeUiStateValue) => {
-    dirtyKeysRef.current.add(fieldKey);
-    setState((current) =>
-      current[fieldKey] === value ? current : { ...current, [fieldKey]: value },
-    );
-  }, []);
+  const handleStateChange = useCallback(
+    (fieldKey: string, value: GenerativeUiStateValue) => {
+      dirtyKeysRef.current.add(fieldKey);
+      if (cacheKey) setCachedGenerativeUiField(cacheKey, fieldKey, value);
+      setState((current) =>
+        current[fieldKey] === value ? current : { ...current, [fieldKey]: value },
+      );
+    },
+    [cacheKey],
+  );
 
   const hasOuterHeader = Boolean(title || description || isStreaming);
   const canRenderRootCardDirectly = root?.type === GenerativeUiNodeType.CARD && !hasOuterHeader;
 
   const renderContext = useMemo<GenerativeUiRenderContext>(
     () => ({
+      ...(cacheKey === undefined ? {} : { cacheKey }),
       isInsideSurface: !canRenderRootCardDirectly,
       isStreaming,
       ...(onSendPrompt ? { onSendPrompt } : {}),
       onStateChange: handleStateChange,
       state,
     }),
-    [canRenderRootCardDirectly, handleStateChange, isStreaming, onSendPrompt, state],
+    [cacheKey, canRenderRootCardDirectly, handleStateChange, isStreaming, onSendPrompt, state],
   );
 
   if (canRenderRootCardDirectly && root) {

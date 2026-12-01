@@ -1,9 +1,12 @@
 "use client";
 
 // 保持流式预览的 iframe 稳定，在最终文档就绪后开启受控交互。
-import { Button, Spinner } from "@heroui/react";
+import { TextShimmer } from "@agile-avocation/ui-pro";
+import { ArrowRotateLeft, Code } from "@gravity-ui/icons";
+import { Button, Card, Spinner, Tabs, toast } from "@heroui/react";
 import { clampSandboxHeight } from "@pi-harness/agent-runtime/generative-ui";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AssistantCodeBlock } from "../assistant-code-block";
 import { extractCompleteStyles, processPartialHtml } from "./process-partial-html";
 import { getCachedSandboxHeight, setCachedSandboxHeight } from "./sandbox-height-cache";
 import {
@@ -23,7 +26,7 @@ const THROTTLE_MS = 250;
 const READY_TIMEOUT_MS = 15_000;
 const READY_TIMEOUT_ERROR = "沙箱加载超时，请重新运行。";
 
-interface SandboxUiProps {
+export interface SandboxUiProps {
   cacheKey: string;
   css?: string;
   cssComplete?: boolean;
@@ -39,132 +42,220 @@ interface SandboxUiProps {
 }
 
 type SandboxFinalState =
-  | { status: "pending" }
-  | { status: "rendered"; error?: string }
-  | { status: "failed"; error: string };
+  | { error?: string; status: "pending" }
+  | { error?: string; status: "rendered" }
+  | { error: string; status: "failed" };
+
+interface SandboxSourceSection {
+  readonly code: string;
+  readonly id: string;
+  readonly label: string;
+  readonly language: string;
+}
+
+function SandboxSourceInspector({
+  css,
+  html,
+  jsExpressions,
+  jsFunctions,
+}: {
+  css?: string;
+  html?: string;
+  jsExpressions?: readonly string[];
+  jsFunctions?: string;
+}) {
+  const sections = useMemo<readonly SandboxSourceSection[]>(() => {
+    const items: SandboxSourceSection[] = [];
+    if (html?.trim()) {
+      items.push({ code: html, id: "html", label: "HTML", language: "html" });
+    }
+    if (css?.trim()) {
+      items.push({ code: css, id: "css", label: "CSS", language: "css" });
+    }
+    const jsCombined = [jsFunctions, ...(jsExpressions ?? [])].filter(Boolean).join("\n\n").trim();
+    if (jsCombined) {
+      items.push({ code: jsCombined, id: "js", label: "JavaScript", language: "javascript" });
+    }
+    return items;
+  }, [css, html, jsExpressions, jsFunctions]);
+
+  const firstId = sections[0]?.id ?? "html";
+  const [selectedTab, setSelectedTab] = useState(firstId);
+  const effectiveTab = sections.some((section) => section.id === selectedTab)
+    ? selectedTab
+    : firstId;
+  const activeSection = sections.find((section) => section.id === effectiveTab) ?? sections[0];
+
+  if (!activeSection) return null;
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      {sections.length > 1 ? (
+        <Tabs
+          className="w-full"
+          selectedKey={effectiveTab}
+          variant="secondary"
+          onSelectionChange={(key) => {
+            if (typeof key === "string") setSelectedTab(key);
+          }}
+        >
+          <Tabs.ListContainer>
+            <Tabs.List aria-label="沙箱源码分类">
+              {sections.map((section) => (
+                <Tabs.Tab id={section.id} key={section.id}>
+                  {section.label}
+                  <Tabs.Indicator />
+                </Tabs.Tab>
+              ))}
+            </Tabs.List>
+          </Tabs.ListContainer>
+        </Tabs>
+      ) : null}
+      {/* 面板内容独立于 Tabs 之外渲染，避免 React Aria Collection 上下文冲突 */}
+      <div className="max-h-80 overflow-auto rounded-xl" role="tabpanel">
+        <AssistantCodeBlock code={activeSection.code} language={activeSection.language} />
+      </div>
+    </div>
+  );
+}
 
 /** 交接时保留预览及其高度，最终 iframe 初始化完成后再替换可见内容。 */
-export function SandboxUi(props: SandboxUiProps) {
-  const { html, isStreaming, stageText } = props;
+export const SandboxUi = memo(function SandboxUi(props: SandboxUiProps) {
+  const { css, cssComplete, html, htmlComplete, isStreaming, stageText, title } = props;
   const [attempt, setAttempt] = useState(0);
   const [isSourceVisible, setIsSourceVisible] = useState(false);
   const [finalState, setFinalState] = useState<SandboxFinalState>({ status: "pending" });
   const [previewError, setPreviewError] = useState<string>();
   const lastPreview = useRef<SandboxUiProps | null>(null);
+
   const isFinal = !isStreaming;
-  const canRenderFinal = isFinal && Boolean(html) && props.htmlComplete;
+  const canRenderFinal = isFinal && Boolean(html) && Boolean(htmlComplete);
   const hasRendered = isFinal && finalState.status === "rendered";
 
+  // 严格门控：仅在 CSS 闭合且清洗后的 body 非空时才开启流式预览，避免乱序输出闪出裸 HTML 或空白预览。
+  const hasRenderablePreview = useMemo(() => {
+    if (!isStreaming || !cssComplete || !html) return false;
+    return processPartialHtml(html).trim().length > 0;
+  }, [cssComplete, html, isStreaming]);
+
   useLayoutEffect(() => {
-    if (isStreaming) lastPreview.current = html ? props : null;
-  }, [html, isStreaming, props]);
+    if (isStreaming) {
+      lastPreview.current = hasRenderablePreview ? props : null;
+    }
+  }, [hasRenderablePreview, isStreaming, props]);
 
   const handleRendered = useCallback(() => {
     lastPreview.current = null;
-    setFinalState({ status: "rendered" });
+    setFinalState((current) => ({
+      status: "rendered",
+      ...("error" in current && current.error ? { error: current.error } : {}),
+    }));
   }, []);
 
-  const handleFinalError = useCallback((error: string) => {
-    setFinalState((current) =>
-      current.status === "rendered" ? { ...current, error } : { status: "failed", error },
-    );
+  const handleFinalError = useCallback((error: string, fatal = true) => {
+    setFinalState((current) => {
+      if (current.status === "rendered") return { ...current, error };
+      if (!fatal) return { ...current, error };
+      return { status: "failed", error };
+    });
   }, []);
 
-  const preview = isStreaming ? (html ? props : null) : lastPreview.current;
+  const handleRerun = useCallback(() => {
+    setFinalState({ status: "pending" });
+    setAttempt((value) => value + 1);
+  }, []);
+
+  const preview = isStreaming ? (hasRenderablePreview ? props : null) : lastPreview.current;
   const isLoading = isStreaming || (canRenderFinal && finalState.status === "pending");
   const error = isStreaming
     ? previewError
     : canRenderFinal
-      ? "error" in finalState
-        ? finalState.error
-        : undefined
+      ? finalState.error
       : "沙箱参数无效，无法渲染。";
 
   return (
-    <div className="flex min-w-0 flex-col gap-2">
-      <div
-        className="relative isolate overflow-hidden rounded-xl bg-surface"
-        style={
-          !preview && !hasRendered
-            ? {
-                minHeight: Math.min(
-                  getCachedSandboxHeight(props.cacheKey) ?? props.initialHeight,
-                  240,
-                ),
-              }
-            : undefined
-        }
-      >
-        {preview && !hasRendered ? (
-          <SandboxFrame key="preview" {...preview} onError={setPreviewError} />
-        ) : null}
-        {canRenderFinal && finalState.status !== "failed" ? (
-          <SandboxFrame
-            key={`final:${attempt}`}
-            {...props}
-            isPending={!hasRendered}
-            onError={handleFinalError}
-            onRendered={handleRendered}
-          />
-        ) : null}
-        {isLoading ? (
-          <div
-            className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-surface/55 px-3 text-xs text-foreground"
-            role="status"
-          >
-            <Spinner className="motion-reduce:hidden" size="sm" />
-            {isStreaming ? (stageText ?? "正在生成界面…") : "正在准备交互…"}
-          </div>
-        ) : null}
-      </div>
-      {error ? (
-        <p className="break-words text-xs text-danger" role="alert">
-          {error}
-        </p>
-      ) : null}
-      {canRenderFinal ? (
-        <>
-          <div className="flex flex-wrap justify-end gap-1">
+    <Card className="w-full gap-0 overflow-hidden p-0" variant="secondary">
+      <Card.Header className="flex-row items-center gap-2 px-4 py-3">
+        <Code aria-hidden className="size-4 shrink-0 text-accent" />
+        <Card.Title className="min-w-0 flex-1 truncate text-sm font-medium">{title}</Card.Title>
+        {isStreaming ? (
+          <TextShimmer className="ml-auto shrink-0 text-xs leading-none">
+            {stageText ?? "正在生成界面…"}
+          </TextShimmer>
+        ) : canRenderFinal ? (
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             <Button
               aria-expanded={isSourceVisible}
-              onPress={() => setIsSourceVisible(!isSourceVisible)}
               size="sm"
               variant="ghost"
+              onPress={() => setIsSourceVisible((visible) => !visible)}
             >
               {isSourceVisible ? "收起源码" : "查看源码"}
             </Button>
-            <Button
-              onPress={() => {
-                setFinalState({ status: "pending" });
-                setAttempt((value) => value + 1);
-              }}
-              size="sm"
-              variant="ghost"
-            >
+            <Button size="sm" variant="ghost" onPress={handleRerun}>
+              <ArrowRotateLeft aria-hidden className="size-3.5" />
               重新运行
             </Button>
           </div>
-          {isSourceVisible ? (
-            <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-surface p-3 text-xs">
-              {[
-                props.css && `/* CSS */\n${props.css}`,
-                html,
-                props.jsFunctions,
-                ...(props.jsExpressions ?? []),
-              ]
-                .filter(Boolean)
-                .join("\n\n")}
-            </pre>
+        ) : null}
+      </Card.Header>
+      <Card.Content className="flex flex-col gap-2 px-4 pb-4">
+        <div
+          className="relative isolate overflow-hidden rounded-xl bg-surface"
+          style={
+            !preview && !hasRendered
+              ? {
+                  minHeight: Math.min(
+                    getCachedSandboxHeight(props.cacheKey) ?? props.initialHeight,
+                    240,
+                  ),
+                }
+              : undefined
+          }
+        >
+          {preview && !hasRendered ? (
+            <SandboxFrame key="preview" {...preview} onError={setPreviewError} />
           ) : null}
-        </>
-      ) : null}
-    </div>
+          {canRenderFinal && finalState.status !== "failed" ? (
+            <SandboxFrame
+              key={`final:${attempt}`}
+              {...props}
+              isPending={!hasRendered}
+              onError={handleFinalError}
+              onRendered={handleRendered}
+            />
+          ) : null}
+          {isLoading ? (
+            <div
+              className="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-surface/55 px-3 text-xs text-foreground"
+              role="status"
+            >
+              <Spinner className="motion-reduce:hidden" size="sm" />
+              {isStreaming ? (stageText ?? "正在生成界面…") : "正在准备交互…"}
+            </div>
+          ) : null}
+        </div>
+        {error ? (
+          <p className="break-words text-xs text-danger" role="alert">
+            {error}
+          </p>
+        ) : null}
+        {canRenderFinal && isSourceVisible ? (
+          <SandboxSourceInspector
+            {...(css === undefined ? {} : { css })}
+            {...(html === undefined ? {} : { html })}
+            {...(props.jsExpressions === undefined ? {} : { jsExpressions: props.jsExpressions })}
+            {...(props.jsFunctions === undefined ? {} : { jsFunctions: props.jsFunctions })}
+          />
+        ) : null}
+      </Card.Content>
+    </Card>
   );
-}
+});
 
 interface SandboxFrameProps extends SandboxUiProps {
   isPending?: boolean;
-  onError: (error: string) => void;
+  onError: (error: string, fatal?: boolean) => void;
   onRendered?: () => void;
 }
 
@@ -201,6 +292,7 @@ function SandboxFrame({
   const [reportedHeight, setReportedHeight] = useState<number>();
   const [isReady, setIsReady] = useState(false);
   const promptHandler = useRef(onSendPrompt);
+  const hasSentExecRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const lastPreview = useRef<
     { css: string; cssComplete: boolean; html: string; htmlComplete: boolean } | undefined
@@ -217,7 +309,7 @@ function SandboxFrame({
     if (!frame || !target) return;
     let isMounted = true;
     let hasRendered = false;
-    const readyTimeout = setTimeout(() => onError(READY_TIMEOUT_ERROR), READY_TIMEOUT_MS);
+    const readyTimeout = setTimeout(() => onError(READY_TIMEOUT_ERROR, true), READY_TIMEOUT_MS);
 
     // 实例令牌区分重跑，窗口来源与 opaque origin 区分其他 iframe 和宿主。
     const receive = (event: MessageEvent<unknown>) => {
@@ -242,17 +334,19 @@ function SandboxFrame({
           setReportedHeight(message.height);
           break;
         case SandboxClientMessageType.ERROR:
-          onError(message.message || "沙箱脚本执行异常");
+          if (message.fatal && !hasRendered) clearTimeout(readyTimeout);
+          onError(message.message || "沙箱脚本执行异常", message.fatal);
           break;
         case SandboxClientMessageType.CALL: {
           if (!hasRendered) return;
-          // 历史重放会执行初始化脚本，宿主副作用需要当前 iframe 的用户操作。
+          // 沙箱内已校验 userActivation；宿主校验当前焦点归属该 iframe，避免跨帧异步回调误拦截。
           const perform = async () => {
-            if (document.activeElement !== frame || !navigator.userActivation.isActive) {
+            if (document.activeElement !== frame) {
               throw new Error("请在沙箱内操作后再调用宿主功能");
             }
             if (message.method === SandboxBridgeMethod.COPY_TEXT) {
               await navigator.clipboard.writeText(message.arg);
+              toast.success("已复制到剪贴板");
             } else {
               const send = promptHandler.current;
               if (!send) throw new Error("当前会话无法发送消息");
@@ -275,7 +369,8 @@ function SandboxFrame({
           };
           void perform().then(
             () => reply(true),
-            () => reply(false, "宿主操作失败"),
+            (err: unknown) =>
+              reply(false, err instanceof Error && err.message ? err.message : "宿主操作失败"),
           );
           break;
         }
@@ -313,7 +408,8 @@ function SandboxFrame({
   }, [isReady, token]);
 
   useEffect(() => {
-    if (!isReady || isStreaming) return;
+    if (!isReady || isStreaming || hasSentExecRef.current) return;
+    hasSentExecRef.current = true;
     frameRef.current?.contentWindow?.postMessage(
       {
         channel: SANDBOX_BRIDGE_CHANNEL,
@@ -326,13 +422,13 @@ function SandboxFrame({
   }, [isReady, isStreaming, jsFunctions, jsExpressions, token]);
 
   useEffect(() => {
-    if (!isReady || !isStreaming) return;
+    if (!isReady || !isStreaming || !cssComplete) return;
     const previous = lastPreview.current;
     const next = {
-      css: cssComplete ? (css ?? "") : "",
-      cssComplete: !!cssComplete,
+      css: css ?? "",
+      cssComplete: true,
       html,
-      htmlComplete: !!htmlComplete,
+      htmlComplete: Boolean(htmlComplete),
     };
     pendingPreview.current = next;
     const flush = () => {
@@ -340,25 +436,23 @@ function SandboxFrame({
       timerRef.current = undefined;
       const preview = pendingPreview.current;
       if (!preview) return;
+      const bodyHtml = processPartialHtml(preview.html);
+      if (!bodyHtml.trim()) return;
       lastPreview.current = preview;
       frameRef.current?.contentWindow?.postMessage(
         {
           channel: SANDBOX_BRIDGE_CHANNEL,
           token,
           type: SandboxHostMessageType.PREVIEW_UPDATE,
-          bodyHtml: processPartialHtml(preview.html),
+          bodyHtml,
           inlineStyles: extractCompleteStyles(preview.html),
           css: preview.css,
         },
         "*",
       );
     };
-    // 首段 HTML、CSS 闭合和 HTML 闭合立即刷新，其余增量合并到同一个时间窗。
-    if (
-      !previous ||
-      (!previous.cssComplete && next.cssComplete) ||
-      (!previous.htmlComplete && next.htmlComplete)
-    ) {
+    // 首段可展示 HTML、CSS 闭合和 HTML 闭合立即刷新，其余增量合并到同一个时间窗。
+    if (!previous || (!previous.htmlComplete && next.htmlComplete)) {
       flush();
     } else if (
       timerRef.current === undefined &&

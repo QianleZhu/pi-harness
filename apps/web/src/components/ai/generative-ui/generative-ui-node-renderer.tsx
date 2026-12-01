@@ -30,9 +30,11 @@ import { useState } from "react";
 import { cn } from "../../../shared/utils/cn";
 import { AssistantMarkdown } from "../assistant-markdown";
 import { GenerativeUiChart } from "./generative-ui-chart";
+import { getCachedGenerativeUiTab, setCachedGenerativeUiTab } from "./generative-ui-state-cache";
 import { interpolateGenerativeUiTemplate } from "./interpolate-template";
 
 export interface GenerativeUiRenderContext {
+  cacheKey?: string;
   isInsideSurface: boolean;
   isStreaming: boolean;
   onSendPrompt?: (prompt: string) => Promise<void>;
@@ -86,11 +88,17 @@ function GenerativeUiTabsNode({
     return isDuplicate ? { ...tab, id: `${tab.id}-${index}` } : tab;
   });
   const firstTabId = uniqueTabs[0]?.id ?? "";
+  const tabCacheId = node.id ?? uniqueTabs.map((tab) => tab.id).join("|");
   const initialTab =
     node.defaultTab && uniqueTabs.some((tab) => tab.id === node.defaultTab)
       ? node.defaultTab
       : firstTabId;
-  const [selectedKey, setSelectedKey] = useState(initialTab);
+  const [selectedKey, setSelectedKey] = useState(() => {
+    const cachedTab = context.cacheKey
+      ? getCachedGenerativeUiTab(context.cacheKey, tabCacheId)
+      : undefined;
+    return cachedTab && uniqueTabs.some((tab) => tab.id === cachedTab) ? cachedTab : initialTab;
+  });
   const effectiveKey = uniqueTabs.some((tab) => tab.id === selectedKey) ? selectedKey : firstTabId;
   const activeTab = uniqueTabs.find((tab) => tab.id === effectiveKey) ?? uniqueTabs[0];
 
@@ -105,7 +113,10 @@ function GenerativeUiTabsNode({
         selectedKey={effectiveKey}
         variant="secondary"
         onSelectionChange={(key) => {
-          if (typeof key === "string") setSelectedKey(key);
+          if (typeof key === "string") {
+            setSelectedKey(key);
+            if (context.cacheKey) setCachedGenerativeUiTab(context.cacheKey, tabCacheId, key);
+          }
         }}
       >
         <Tabs.ListContainer>

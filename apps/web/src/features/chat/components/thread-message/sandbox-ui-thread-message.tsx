@@ -1,8 +1,6 @@
 "use client";
 
 import { ChatMessage as ChatMessagePrimitive } from "@agile-avocation/ui-pro";
-import { Code } from "@gravity-ui/icons";
-import { Card } from "@heroui/react";
 import { SandboxUi } from "../../../../components/ai/sandbox-ui/sandbox-ui";
 import type { ChatSandboxUiMessage } from "../../data/chat";
 
@@ -27,21 +25,20 @@ export function SandboxUiThreadMessage({ message, onSendPrompt }: SandboxUiThrea
   return (
     <ChatMessagePrimitive.Assistant>
       <ChatMessagePrimitive.Body>
-        <Card className="w-full gap-0 overflow-hidden p-0" variant="secondary">
-          <Card.Header className="flex-row items-center gap-2 px-4 py-3">
-            <Code aria-hidden className="size-4 shrink-0 text-accent" />
-            <Card.Title className="text-sm font-medium">{title}</Card.Title>
-          </Card.Header>
-          <Card.Content className="px-4 pb-4">
-            <SandboxUi
-              {...message}
-              cacheKey={message.id}
-              title={title}
-              {...(stageText ? { stageText } : {})}
-              {...(onSendPrompt ? { onSendPrompt } : {})}
-            />
-          </Card.Content>
-        </Card>
+        <SandboxUi
+          cacheKey={message.id}
+          {...(message.css === undefined ? {} : { css: message.css })}
+          {...(message.cssComplete === undefined ? {} : { cssComplete: message.cssComplete })}
+          {...(message.html === undefined ? {} : { html: message.html })}
+          {...(message.htmlComplete === undefined ? {} : { htmlComplete: message.htmlComplete })}
+          initialHeight={message.initialHeight}
+          {...(message.isStreaming === undefined ? {} : { isStreaming: message.isStreaming })}
+          {...(message.jsExpressions === undefined ? {} : { jsExpressions: message.jsExpressions })}
+          {...(message.jsFunctions === undefined ? {} : { jsFunctions: message.jsFunctions })}
+          {...(onSendPrompt ? { onSendPrompt } : {})}
+          {...(stageText === undefined ? {} : { stageText })}
+          title={title}
+        />
       </ChatMessagePrimitive.Body>
     </ChatMessagePrimitive.Assistant>
   );

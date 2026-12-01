@@ -17,6 +17,7 @@ export function GenerativeUiThreadMessage({
     <ChatMessagePrimitive.Assistant>
       <ChatMessagePrimitive.Body>
         <GenerativeUiSurface
+          cacheKey={message.id}
           {...(message.description === undefined ? {} : { description: message.description })}
           {...(message.initialState === undefined ? {} : { initialState: message.initialState })}
           isStreaming={message.isStreaming ?? false}

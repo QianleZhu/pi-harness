@@ -28,7 +28,7 @@
 
 `render_ui` 接收一棵以 `root` 为根的组件树，还可以带标题、描述和 `initialState`。模型选择节点类型和属性，Web 的 `GenerativeUiNodeRenderer` 递归把节点映射到 React 组件。布局节点包括 `stack`、`grid`、`card`、`tabs` 和 `divider`。展示类支持文本、徽标、指标、列表、表格，图表用 HeroUI Pro 兼容包提供的柱状、折线、面积和饼图。输入框、选择器、开关和按钮负责交互。
 
-工具用扁平的 TypeBox Schema 接收参数，具体节点由共享解析器递归校验。根节点的深度从 0 开始，深度上限是 8，节点预算是 120。无效或超限的子节点由解析器丢弃，根节点无法解析时工具会报错。Web 在流式阶段用允许部分结构的解析模式，根节点尚未成形就先显示进度。完成态缺少有效根节点会显示参数错误，渲染异常则被卡片内的 Error Boundary 捕获，可以原地重试。
+工具用扁平的 TypeBox Schema 接收参数，具体节点由共享解析器递归校验。根节点的深度从 0 开始，深度上限是 8，节点预算是 120。daemon 侧执行 `render_ui` 时走严格诊断解析 `parseRenderUiDataWithDiagnostics`，无论根节点还是子节点出现不支持的 `type`、缺少必填字段、空列/空数据或超限，都会返回精确到节点路径的错误信息（例如 `root.children[0]: 不支持的节点类型 "metric"`），帮助模型在重试时一次修正。Web 侧渲染流式增量和历史会话快照则使用 `parseRenderUiData`，对未闭合或历史遗留的异常子节点保持宽容，根节点尚未成形先显示进度，渲染异常由卡片内的 Error Boundary 捕获并支持原地重试。
 
 拿对话里讨论过的行程卡片做例子。
 
@@ -61,8 +61,9 @@
 这也是 `setState` 要返回整个对象的原因。`useState` 用返回值替换这份状态，展开 `current` 是为了保留 `days` 等其他字段，实际覆盖的只有 `city`。值相同时，直接返回原对象。
 
 ```ts
-// 记录用户动过的字段，后续模型补发初始值时要跳过它。
+// 记录用户动过的字段并写入 LRU 缓存，后续模型补发初始值或滚动重挂载时都能保留。
 dirtyKeysRef.current.add(fieldKey);
+if (cacheKey) setCachedGenerativeUiField(cacheKey, fieldKey, value);
 setState((current) =>
   current[fieldKey] === value
     ? current
@@ -70,15 +71,15 @@ setState((current) =>
 );
 ```
 
-模型有时会在用户已经能操作界面之后继续补全参数。卡片会重新接收 `initialState`，逐个合并用户还没改过的字段。比如用户先把广州改成珠海，模型随后又传来 `{ city: "深圳", days: 3 }`，合并结果就是 `{ city: "珠海", days: 3 }`。判断依据是用户有没有改过这个字段，改回原值也仍然算编辑过。
+模型有时会在用户已经能操作界面之后继续补全参数。卡片会重新接收 `initialState`，逐个合并用户还没改过的字段。比如用户先把广州改成珠海，模型随后又传来 `{ city: "深圳", days: 3 }`，合并结果就是 `{ city: "珠海", days: 3 }`。判断依据是用户有没有改过这个字段，改回原值也仍然算编辑过。用户改动过的字段和切换过的 `tabs` 选中项还会按卡片 ID 缓存在内存 LRU 表里（上限 200 条），长对话中卡片滑出虚拟列表卸载后再滑回来，填写过的内容和当前选项卡不会重置。图表组件 `GenerativeUiChart` 则通过 `memo` 和 `useMemo` 隔离数据映射，在同一张卡片的输入框里打字时不会连带重绘 Recharts SVG。
 
 「改为深圳」按钮也调用 `onStateChange`，新值取自模型在按钮动作里声明的 `value`。`copy` 会填好模板并写入剪贴板。`send_prompt` 则拿点击当下的字段值填模板，调用会话提供的 `onSendPrompt`。如果卡片仍在生成中，发送按钮暂不可用。真正发送时，空闲会话启动新 Run，仍在运行的会话追加 Follow-up。表单编辑本身只发生在当前卡片，进入会话记录的是用户最后发出去的那条消息。
 
-[卡片状态与流式合并](../apps/web/src/components/ai/generative-ui/generative-ui-surface.tsx) · [节点渲染和按钮动作](../apps/web/src/components/ai/generative-ui/generative-ui-node-renderer.tsx) · [发送消息的会话回调](../apps/web/src/features/chat/views/chat-page.tsx)
+[卡片状态与流式合并](../apps/web/src/components/ai/generative-ui/generative-ui-surface.tsx) · [状态 LRU 缓存](../apps/web/src/components/ai/generative-ui/generative-ui-state-cache.ts) · [节点渲染和按钮动作](../apps/web/src/components/ai/generative-ui/generative-ui-node-renderer.tsx) · [图表记忆化](../apps/web/src/components/ai/generative-ui/generative-ui-chart.tsx) · [发送消息的会话回调](../apps/web/src/features/chat/views/chat-page.tsx)
 
 ## 沙箱预览里，为什么要用 template
 
-`render_sandbox_ui` 让模型按标题、初始高度、进度文案、CSS、HTML、函数定义、执行表达式的顺序生成参数。顺序能让页面更早带上样式，解析器仍按 JSON 语法判断字段有没有闭合。半截 CSS 暂缓应用，能解析出的 HTML 可以先用。表达式数组里已闭合的字符串也能被提取，真正执行要等完整工具调用。
+`render_sandbox_ui` 让模型按标题、初始高度、进度文案、CSS、HTML、函数定义、执行表达式的顺序生成参数。顺序能让页面更早带上样式，解析器仍按 JSON 语法判断字段有没有闭合。预览阶段做了严格门控：必须等到 `cssComplete` 为真（CSS 已闭合，或整段完成且确实没有 CSS）且 `processPartialHtml(html)` 清洗出非空正文后，才会挂载预览 iframe 并发送更新，避免模型乱序先输出 `html` 或还在输出 `<head>` 时闪出无样式裸 HTML 或空白预览框。表达式数组里已闭合的字符串也能被提取，真正执行要等完整工具调用。
 
 React 先通过 `<iframe srcDoc={srcDoc}>` 创建一个预览文档。`srcDoc` 对应 HTML 的 `srcdoc` 属性，浏览器会把整份字符串当成 iframe 自己的网页。预览文档的 `<head>` 带主题样式、CSP 和桥接脚本，`<body>` 起初是空的。浏览器读到带匹配 nonce 的桥接 `<script>` 就执行它。脚本注册消息监听器，DOM 就绪后用 `postMessage` 回报 `ready`。初始 `srcDoc` 的结构可以缩成下面这样。
 
@@ -117,13 +118,15 @@ template.content.querySelector("button")?.removeAttribute("onclick");
 document.body.replaceChildren(template.content);
 ```
 
-首段 HTML 到达、CSS 闭合或 HTML 闭合时立即更新，其余变化放进 250 ms 窗口合并。每次换掉的是样式和正文节点，浏览器继续用同一个预览 iframe 绘制。预览阶段的 CSP 没有 CDN 来源，桥接还会过滤 `<script>` 和 `<link>`。如果样式依赖外部 Bootstrap CSS，预览可能先出现一个普通按钮，最终页面加载样式表后才出现对应外观。这也是工具把独立 CSS 放在 HTML 前面生成的理由之一。
+满足预览门控后的首段可展示 HTML 和 HTML 闭合时立即更新，其余变化放进 250 ms 窗口合并。每次换掉的是样式和正文节点，浏览器继续用同一个预览 iframe 绘制。预览阶段的 CSP 没有 CDN 来源，桥接还会过滤 `<script>` 和 `<link>`。如果样式依赖外部 Bootstrap CSS，预览可能先出现一个普通按钮，最终页面加载样式表后才出现对应外观。这也是工具把独立 CSS 放在 HTML 前面生成的理由之一。
 
 [流式 HTML 清理](../apps/web/src/components/ai/sandbox-ui/process-partial-html.ts) · [预览文档与桥接脚本](../apps/web/src/components/ai/sandbox-ui/sandbox-html-builder.ts) · [宿主的增量发送](../apps/web/src/components/ai/sandbox-ui/sandbox-ui.tsx)
 
 ## 完整 HTML 已经画出来，JS 怎样让它开始交互
 
-完整工具调用到达后，Web 创建一个新的 iframe，把完整 HTML 和 CSS 放入它的 `srcDoc`。浏览器直接解析这份文档，`<template>` 只用于前一阶段的预览。白名单 CDN 资源在这个阶段由浏览器按文档里的声明加载。最终桥接也随 `srcDoc` 启动，DOM 就绪后发 `ready`。宿主接到它，才发 `final:exec`，把 `jsFunctions` 放在前面，各条 `jsExpressions` 依序放在后面。
+完整工具调用到达后，Web 创建一个新的 iframe，由 `buildFinalSandboxSrcDoc` 组装完整 `srcDoc`。组装器会显式区分整页 HTML 文档和正文片段：片段补齐标准的 `<html><head>...</head><body>...</body></html>`；整页文档保留模型声明的 `<html>`/`<body>` 属性，在 `<head>` 顶部注入 CSP、基础主题和桥接脚本，并在 `</head>` 前通过函数回调替换注入独立 CSS（避免 CSS 中包含 `$$`/`$&` 时被字符串替换误转义）。`<template>` 只用于前一阶段的预览，白名单 CDN 资源在这个阶段由浏览器按文档里的声明加载。
+
+最终桥接在 `DOMContentLoaded` 即刻开启高度监听，而 `ready` 会等到 `window.load`（配合 4 秒兜底超时防单个慢外链资源长期阻塞）才发送，确保外链样式表和 CDN 脚本就绪后再执行初始化和首帧测高。宿主接到 `ready` 后发 `final:exec`，把 `jsFunctions` 放在前面，各条 `jsExpressions` 依序放在后面。`SandboxUi` 通过 `memo` 减少无效重渲染，`SandboxFrame` 也用 `hasSentExecRef` 守卫（与 iframe 内的 `hasExecuted` 双保险），确保同一实例只派发一次脚本。
 
 `postMessage` 里传的是代码字符串。桥接脚本新建一个 `<script>`，设好 `nonce` 和 `textContent`，再把它插进 iframe 自己的 `<head>`。插入文档时，浏览器检查 CSP 并执行脚本。脚本内部的 `document.querySelector` 查的是 iframe 已经解析好的页面，可以直接绑定按钮或更新画布。执行后移除临时 `<script>`，已完成的 DOM 修改和事件绑定继续生效。
 
@@ -139,7 +142,7 @@ script.remove();
 
 iframe 使用 `sandbox="allow-scripts"`，文档的 CSP 默认拒绝资源。最终态允许配置好的 HTTPS CDN 来源加载脚本、样式、图片和字体，列表包含 jsDelivr、unpkg、cdnjs、d3js.org 和 code.jquery.com。它依然没有同源权限。CSP 的 `default-src 'none'` 也会拦住普通 `fetch` 等连接请求。对话中讨论的「宿主」指外层 React 页面，iframe 消息在浏览器内往返。
 
-生成代码需要和会话交互时，可以调用 `window.piSandbox.sendPrompt` 或其别名 `sendFollowUp`，也可以用 `copyText` 请求剪贴板。桥接为每次调用分配 `requestId`，宿主检查 iframe 已完成初始化并且存在有效用户操作，再走现有的会话或剪贴板逻辑。宿主把结果发回来，iframe 用同一个 ID 找到原来的 Promise。单纯给按钮加一或在画布上拖动，生成代码可以自己改自己的页面。
+生成代码需要和会话交互时，可以调用 `window.piSandbox.sendPrompt` 或其别名 `sendFollowUp`，也可以用 `copyText` 请求剪贴板。桥接为每次调用分配 `requestId`，先在 iframe 内核对 `navigator.userActivation.isActive`，宿主再检查 iframe 已完成初始化、来源与令牌匹配且焦点落在该 iframe 上（不在父窗口重复校验跨帧异步容易过期的 `userActivation`），通过后走现有的会话或剪贴板逻辑。`copyText` 成功后宿主统一弹出轻提示，失败时则把具体错误原因回传给 iframe 里的 Promise，不再吞成泛化文案。单纯给按钮加一或在画布上拖动，生成代码可以自己改自己的页面。
 
 [最终脚本执行与桥接协议](../apps/web/src/components/ai/sandbox-ui/sandbox-html-builder.ts) · [宿主的消息校验和操作回调](../apps/web/src/components/ai/sandbox-ui/sandbox-ui.tsx)
 
@@ -157,7 +160,9 @@ iframe 使用 `sandbox="allow-scripts"`，文档的 CSP 默认拒绝资源。最
 window.piSandbox.waitUntil(initialize());
 ```
 
-桥接执行完所有同步脚本，等待登记的 Promise，再在渲染帧里测量并回报。普通点击和持续动画独立运行。生成脚本若依赖 `async` CDN 脚本或其他异步工作，需要通过登记的 Promise 明确表达这个依赖。运行期异常和未处理的 Promise 拒绝由 iframe 上报。初始化抛错、登记的 Promise 被拒绝或加载超时，卡片会显示错误，已有预览会留在原位，用户可以重新运行。最终卡片也可以展开查看传入的源码。
+桥接执行完所有同步脚本，等待登记的 Promise，再在渲染帧里测量并回报。普通点击和持续动画独立运行。生成脚本若依赖 `async` CDN 脚本或其他异步工作，需要通过登记的 Promise 明确表达这个依赖。
+
+错误上报按 `fatal` 区分两类：运行期同步异常、未处理的 Promise 拒绝和初始化任务失败属于阻断型错误，会立即终止加载态并允许用户重新运行，已有预览留在原位；捕获阶段的外链 `<script>`/`<link>` 加载失败以及 `securitypolicyviolation`（针对 `script-src` 与 `connect-src`）属于非阻断诊断提示，会直接把被拦截或加载失败的具体信息展示在卡片下方，不会误卸载已经正常渲染出来的界面。最终卡片的「查看源码」「重新运行」按钮收在卡片头部右侧，流式阶段同位置展示进度提示；展开源码复用 `AssistantCodeBlock`，按 HTML / CSS / JavaScript 分 Tab 提供高亮和一键复制（面板内容独立渲染在 `<Tabs>` 之外）。
 
 [交接与遮罩状态](../apps/web/src/components/ai/sandbox-ui/sandbox-ui.tsx) · [初始化完成回执](../apps/web/src/components/ai/sandbox-ui/sandbox-html-builder.ts)
 
@@ -165,15 +170,17 @@ window.piSandbox.waitUntil(initialize());
 
 两种沙箱文档共用高度测量。`ResizeObserver` 观察 `body`，测量请求按帧合并，通过 `resize` 报给 React。iframe 在测量前用 `initialHeight` 作为起始高度，缺省值是 320 px，实测高度限制在 120 到 1200 px。无预览时，外层加载占位最多预留 240 px。最终高度缓存在内存里，虚拟列表回看历史时可以复用它做估算。预置组件卡片则按组件树估算高度，两者挂载后都交给 `measureElement` 测量实际行高。
 
-对话历史的 `overscan` 是 8，表示可见范围上下各缓冲最多 8 个列表项。当前轮末尾带加载消息时，活动轮次单独走尾部渲染。同一次挂载内的双 iframe 交接会留住旧画面。卡片移出虚拟窗口再挂载时，则用完整参数重新初始化。缓存的是上次测得的高度，页面里的用户交互状态随组件生命周期存在。
+对话历史的 `overscan` 是 8，表示可见范围上下各缓冲最多 8 个列表项。当前轮末尾带加载消息时，活动轮次单独走尾部渲染。同一次挂载内的双 iframe 交接会留住旧画面。沙箱卡片移出虚拟窗口再挂载时，用完整参数重新初始化，内存里缓存的是上次测得的高度，iframe 里的运行态随组件生命周期存在；预置组件卡片则会从独立的 LRU 状态缓存恢复用户填过的字段和选中的选项卡。
 
 主题先作为基础 CSS 注入 iframe。宿主切换亮暗模式时，再用 `theme:update` 更新 `--pi-surface`、`--pi-fg`、`--pi-muted` 等变量，无需重建页面。两个工具也共用一段视觉提示，要求按 4 px 和 8 px 的节奏组织间距，使用语义色与清楚的操作层级，给键盘操作保留可见反馈。预置组件复用 HeroUI 自身的视觉状态。沙箱用注入的主题变量写 CSS，窄宽度下自然换行，尽量少叠加卡片、边框、阴影和装饰。
 
-[虚拟列表与尺寸估算](../apps/web/src/features/chat/components/thread-message-list.tsx) · [沙箱高度缓存](../apps/web/src/components/ai/sandbox-ui/sandbox-height-cache.ts) · [工具的视觉提示](../packages/tools/src/prompts/generative-ui.ts)
+[虚拟列表与尺寸估算](../apps/web/src/features/chat/components/thread-message-list.tsx) · [沙箱高度缓存](../apps/web/src/components/ai/sandbox-ui/sandbox-height-cache.ts) · [预置组件状态缓存](../apps/web/src/components/ai/generative-ui/generative-ui-state-cache.ts) · [工具的视觉提示](../packages/tools/src/prompts/generative-ui.ts)
 
 ## 验证记录
 
-浏览器测试用构造的会话事件和工具参数走了一遍预览到最终页面的路径。它检查了增量渲染是否复用 iframe、预览滚动限制是否生效、遮罩是否半透明。最终脚本故意挂起一项初始化 Promise，测试会在 `ready` 已到的情况下确认旧画面和遮罩还在，再放行初始化，检查新页面能点击、遮罩消失、旧 iframe 卸载。同步异常、异步拒绝、无 JS 页面、重新运行、主题更新和高度上限也有覆盖。Web、Tools 的 TypeScript 和变更代码的 Biome 检查均通过。
+浏览器测试用构造的会话事件和工具参数走了一遍预览到最终页面的路径。它检查了增量渲染是否复用 iframe、预览滚动限制是否生效、遮罩是否半透明。最终脚本故意挂起一项初始化 Promise，测试会在 `ready` 已到的情况下确认旧画面和遮罩还在，再放行初始化，检查新页面能点击、遮罩消失、旧 iframe 卸载。同步异常、异步拒绝、无 JS 页面、重新运行、主题更新和高度上限也有覆盖。
 
-这些测试验证了渲染和交接行为，使用的生成参数来自测试用例，剪贴板走测试替身。真实模型生成页面的视觉一致性还需要通过实际会话观察。
+后续一轮优化补充了自动化验证脚本，覆盖预览门控与 `processPartialHtml`、整页与片段的 `srcDoc` 组装及 CSS 中 `$` 字符防转义、`window.load` 兜底与 `securitypolicyviolation`/资源失败监听、`fatal` 错误区分、预置组件 LRU 状态缓存淘汰，以及 `render_ui` 精准路径诊断报错。`tools`、`agent-runtime`、`web` 三个包的 TypeScript 类型检查和全部改动文件的 Biome 检查均通过。
+
+这些测试验证了渲染、交接、缓存和校验行为，使用的生成参数来自测试用例，剪贴板走测试替身。真实模型生成页面的视觉一致性还需要通过实际会话观察。
 

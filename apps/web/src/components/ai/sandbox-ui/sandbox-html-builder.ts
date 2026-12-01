@@ -45,7 +45,11 @@ export type SandboxClientMessage =
         | typeof SandboxClientMessageType.RENDERED
         | typeof SandboxClientMessageType.RESIZE;
     }
-  | { readonly message: string; readonly type: typeof SandboxClientMessageType.ERROR }
+  | {
+      readonly fatal: boolean;
+      readonly message: string;
+      readonly type: typeof SandboxClientMessageType.ERROR;
+    }
   | {
       readonly arg: string;
       readonly method: SandboxBridgeMethod;
@@ -339,10 +343,11 @@ function buildFinalBridgeScript(token: string): string {
     }
   }
 
-  // 同步异常与异步初始化拒绝使用同一条上报路径。
-  function reportError(error) {
-    initializationFailed = true;
-    postToHost({ type: "error", message: formatError(error) });
+  // 同步异常与异步初始化拒绝使用同一条上报路径；fatal 区分是否阻断最终态切换。
+  function reportError(error, fatal) {
+    var isFatal = fatal !== false;
+    if (isFatal) initializationFailed = true;
+    postToHost({ type: "error", message: formatError(error), fatal: isFatal });
   }
 
   function invokeHost(method, arg) {
@@ -398,11 +403,28 @@ function buildFinalBridgeScript(token: string): string {
   });
 
   window.addEventListener("error", function (event) {
-    reportError(event.error || event.message);
-  });
+    // 捕获阶段同时监听外链 CDN <script> / <link> 加载失败，避免静默无提示。
+    if (event.target && event.target !== window) {
+      var tag = event.target.tagName;
+      if (tag === "SCRIPT" || tag === "LINK") {
+        var resourceUrl = event.target.src || event.target.href || "外链资源";
+        reportError("外部资源加载失败: " + resourceUrl, false);
+      }
+      return;
+    }
+    reportError(event.error || event.message, true);
+  }, true);
 
   window.addEventListener("unhandledrejection", function (event) {
-    reportError(event.reason);
+    reportError(event.reason, true);
+  });
+
+  document.addEventListener("securitypolicyviolation", function (event) {
+    var directive = event.effectiveDirective || event.violatedDirective || "";
+    if (directive.indexOf("script-src") === 0 || directive.indexOf("connect-src") === 0) {
+      var blocked = event.blockedURI || "inline";
+      reportError("安全策略拦截 (" + directive + "): " + blocked, false);
+    }
   });
 
   window.addEventListener("message", function (event) {
@@ -448,16 +470,45 @@ function buildFinalBridgeScript(token: string): string {
     }
   });
 
-  document.addEventListener("DOMContentLoaded", function () {
-    observeHeight();
+  var readySent = false;
+  var loadFallbackTimer = 0;
+  function notifyReady() {
+    if (readySent) return;
+    readySent = true;
+    if (loadFallbackTimer) {
+      clearTimeout(loadFallbackTimer);
+      loadFallbackTimer = 0;
+    }
     postToHost({ type: "ready" });
-  }, { once: true });
+  }
+
+  function onDomReady() {
+    observeHeight();
+    if (document.readyState === "complete") {
+      notifyReady();
+    } else {
+      // 等待外链 CDN 脚本与样式完成加载，同时设置 4 秒兜底防止慢图片长期阻塞交互。
+      window.addEventListener("load", notifyReady, { once: true });
+      loadFallbackTimer = setTimeout(notifyReady, 4000);
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", onDomReady, { once: true });
+  } else {
+    onDomReady();
+  }
 })();`;
 
   return `<script data-pi-bridge nonce="${token}">${script}</script>`;
 }
 
-/** 在任何生成内容之前安装 CSP、主题和桥接，浏览器随后解析 HTML 片段或整页。 */
+/**
+ * 构建最终交互沙箱的完整 `srcDoc`。
+ * 显式区分整页 HTML 文档与片段：
+ * - 片段：补齐标准 `<!doctype html><html><head>...</head><body>...</body></html>`；
+ * - 整页：保留原始 `<html>`/`<body>` 属性，在 `<head>` 顶部注入 CSP、基础主题与桥接脚本，并在 `</head>` 前注入用户 CSS。
+ */
 export function buildFinalSandboxSrcDoc({
   css,
   html,
@@ -469,16 +520,52 @@ export function buildFinalSandboxSrcDoc({
   readonly themeTokens: SandboxThemeTokens;
   readonly token: string;
 }): string {
-  return [
-    "<!doctype html>",
-    "<html><head>",
+  const headPrefix = [
     '<meta charset="utf-8" />',
     `<meta http-equiv="Content-Security-Policy" content="${buildSandboxCsp(token, true)}" />`,
     buildBaseStyleTag(themeTokens),
     buildFinalBridgeScript(token),
-    css ? `<style>${escapeStyleContent(css)}</style>` : "",
-    html,
   ].join("\n");
+  const userStyleTag = css
+    ? `<style data-pi-user-css="true">${escapeStyleContent(css)}</style>`
+    : "";
+
+  const hasFullDocument = /<html[\s>]/i.test(html) || /<head[\s>]/i.test(html);
+  if (!hasFullDocument) {
+    return [
+      "<!doctype html>",
+      "<html>",
+      "<head>",
+      headPrefix,
+      userStyleTag,
+      "</head>",
+      "<body>",
+      html,
+      "</body>",
+      "</html>",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  let doc = html;
+  if (/<head[\s>]/i.test(doc)) {
+    doc = doc.replace(/<head[^>]*>/i, (match) => `${match}\n${headPrefix}\n`);
+  } else if (/<html[\s>]/i.test(doc)) {
+    doc = doc.replace(/<html[^>]*>/i, (match) => `${match}\n<head>\n${headPrefix}\n</head>\n`);
+  } else {
+    doc = `<head>\n${headPrefix}\n</head>\n${doc}`;
+  }
+
+  if (userStyleTag) {
+    if (/<\/head>/i.test(doc)) {
+      doc = doc.replace(/<\/head>/i, () => `\n${userStyleTag}\n</head>`);
+    } else {
+      doc = `${userStyleTag}\n${doc}`;
+    }
+  }
+
+  return /^\s*<!doctype/i.test(doc) ? doc : `<!doctype html>\n${doc}`;
 }
 
 /**
@@ -504,6 +591,7 @@ export function parseSandboxClientMessage(
     case SandboxClientMessageType.ERROR:
       if (typeof data.message !== "string") return null;
       return {
+        fatal: data.fatal !== false,
         message: data.message.slice(0, 400),
         type: SandboxClientMessageType.ERROR,
       };

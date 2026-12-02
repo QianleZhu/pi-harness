@@ -316,6 +316,7 @@ function createTrace(
             source: { kind: "user" },
           },
           source: "message.started → message.completed",
+          sourceEventSeq: event.seq,
           startMs: eventOffset(pending.event, started.timestamp),
           status: AgentTraceStatus.COMPLETED,
           summary: "用户消息已进入当前 Run。",
@@ -382,6 +383,7 @@ function createTrace(
             toolCallCount,
           },
           source: "context.usage_snapshot → message.completed",
+          sourceEventSeq: event.seq,
           startMs: eventOffset(pending.event, started.timestamp),
           status,
           summary:
@@ -982,6 +984,7 @@ export function sessionEventsToAgentTraces(
           seq: runTerminal.seq,
         },
         source: runTerminal.type,
+        sourceEventSeq: runTerminal.seq,
         startMs: runOffset + trace.durationMs,
         status: trace.status,
         summary: label,

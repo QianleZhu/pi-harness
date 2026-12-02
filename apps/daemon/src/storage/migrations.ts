@@ -937,4 +937,14 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
       }
     },
   },
+  {
+    version: "037-session-fork.sql",
+    sql: `
+      ALTER TABLE sessions ADD COLUMN forked_from_session_id TEXT;
+      ALTER TABLE sessions ADD COLUMN forked_from_event_seq INTEGER CHECK (
+        forked_from_event_seq IS NULL OR forked_from_event_seq >= 1
+      );
+      CREATE INDEX sessions_forked_from_session_id_idx ON sessions(forked_from_session_id);
+    `,
+  },
 ];

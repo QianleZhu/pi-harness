@@ -1,13 +1,15 @@
 "use client";
 
 import { ChatMessage, ChatMessageActions } from "@agile-avocation/ui-pro";
-import { Pencil } from "@gravity-ui/icons";
+import { CodeFork, Pencil } from "@gravity-ui/icons";
 import { toast } from "@heroui/react";
 import { formatMessageTimestamp } from "../utils/format-message-timestamp";
 
 interface MessageActionsProps {
   content: string;
+  isForking?: boolean;
   onEdit?: () => void;
+  onFork?: () => void;
   timestamp?: number;
   timestampPosition: "start" | "end";
   variant: "full" | "minimal" | "timestamp";
@@ -15,7 +17,9 @@ interface MessageActionsProps {
 
 export function MessageActions({
   content,
+  isForking = false,
   onEdit,
+  onFork,
   timestamp,
   timestampPosition,
   variant,
@@ -51,6 +55,16 @@ export function MessageActions({
       {onEdit ? (
         <ChatMessage.Action aria-label="编辑消息" tooltip="编辑" onPress={onEdit}>
           <Pencil aria-hidden className="size-4" />
+        </ChatMessage.Action>
+      ) : null}
+      {onFork ? (
+        <ChatMessage.Action
+          aria-label="从此试运行"
+          isDisabled={isForking}
+          tooltip="从此试运行"
+          onPress={onFork}
+        >
+          <CodeFork aria-hidden className="size-4" />
         </ChatMessage.Action>
       ) : null}
       {timestampPosition === "end" ? timestampElement : null}

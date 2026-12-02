@@ -6,9 +6,11 @@ import {
   type AgentManager,
   ApprovalDecision,
   type ApprovalResponseDecision,
+  buildForkedSessionEvents,
   type CommandProcessSnapshot,
   type ContextCheckpointRestoredData,
   type FileChangedData,
+  type ForkedSessionPrefill,
   type HarnessEvent,
   HarnessEventType,
   type HarnessUserMessage,
@@ -19,6 +21,7 @@ import {
   type RunId,
   type RunUserInput,
   rewriteHarnessUserMessage,
+  SessionForkError,
   type SessionId,
   type StreamFn,
   selectActiveSessionEvents,
@@ -48,6 +51,7 @@ import type {
   SessionRepository,
   WorkspaceRepository,
 } from "../storage/database.js";
+import type { SqliteDreamingRepository } from "../storage/dreaming-repository.js";
 import type { SessionEventSnapshot, SessionEventStore } from "../storage/session-event-store.js";
 import { readRunFileChanges, summarizeRunFileChanges } from "../utils/run-file-changes.js";
 import { projectSessionConversationEvents } from "../utils/session-conversation.js";
@@ -81,6 +85,7 @@ const SessionErrorCode = {
   COMMAND_PROCESS_NOT_FOUND: "COMMAND_PROCESS_NOT_FOUND",
   EMPTY_PROMPT: "EMPTY_RUN_PROMPT",
   EMPTY_TITLE: "EMPTY_SESSION_TITLE",
+  FORK_TARGET_INVALID: "SESSION_FORK_TARGET_INVALID",
   NOT_FOUND: "SESSION_NOT_FOUND",
   RUN_CHANGES_CONFLICT: "RUN_CHANGES_CONFLICT",
   RUN_CHANGES_NOT_FOUND: "RUN_CHANGES_NOT_FOUND",
@@ -93,6 +98,9 @@ const SessionErrorCode = {
 } as const;
 
 const DEFAULT_SESSION_TITLE = "New session";
+const FORK_TITLE_PREFIX = "分叉 · ";
+const EXISTING_FORK_TITLE_PREFIX_PATTERN = /^分叉\s*·\s*/;
+const MAX_SESSION_TITLE_LENGTH = 200;
 const MAX_REVERT_FILE_BYTES = 1024 * 1024;
 const SESSION_TITLE_TIMEOUT_MS = 30_000;
 
@@ -115,6 +123,22 @@ export interface CreateSessionInput {
   title?: string;
   workspaceId: string;
 }
+
+export interface ForkSessionInput {
+  includeTargetEvent?: boolean;
+  modelId?: string;
+  providerId?: string;
+  thinkingLevel?: ThinkingLevel;
+  title?: string;
+  upToEventSeq?: number;
+}
+
+export interface ForkSessionResult {
+  prefill?: ForkedSessionPrefill;
+  session: SessionRecord & { isRunning: boolean };
+}
+
+type ProvisionalMemoryCopier = Pick<SqliteDreamingRepository, "copySessionProvisionalMemories">;
 
 export interface RunAccepted {
   runId: RunId;
@@ -257,6 +281,7 @@ export class SessionService {
     private readonly interactions: HumanInteractionService,
     private readonly onBackgroundError: SessionBackgroundErrorHandler,
     private readonly protectedPaths: readonly string[],
+    private readonly provisionalMemories?: ProvisionalMemoryCopier,
   ) {}
 
   public async create(input: CreateSessionInput): Promise<SessionRecord> {
@@ -275,6 +300,111 @@ export class SessionService {
       title: normalizeTitle(input.title),
       workspaceId: input.workspaceId,
     });
+  }
+
+  public async fork(
+    sessionId: SessionId,
+    input: ForkSessionInput = {},
+  ): Promise<ForkSessionResult> {
+    const sourceSession = this.getRequiredSession(sessionId);
+    const workspace = this.workspaces.find(sourceSession.workspaceId);
+    if (!workspace || workspace.removedAt !== null) {
+      throw new SessionServiceError(SessionErrorCode.WORKSPACE_INVALID, "Workspace 不存在");
+    }
+
+    const providerId = input.providerId ?? sourceSession.providerId;
+    const modelId = input.modelId ?? sourceSession.modelId;
+    const { model } = await this.providers.resolveRunModel(providerId, modelId);
+    const thinkingLevel = clampThinkingLevel(
+      model,
+      input.thinkingLevel ?? sourceSession.thinkingLevel,
+    );
+
+    let title: string;
+    if (input.title !== undefined) {
+      const trimmed = input.title.trim();
+      if (!trimmed) {
+        throw new SessionServiceError(SessionErrorCode.EMPTY_TITLE, "Session 标题不能为空");
+      }
+      title = trimmed.slice(0, MAX_SESSION_TITLE_LENGTH);
+    } else {
+      const baseTitle = sourceSession.title.trim() || DEFAULT_SESSION_TITLE;
+      if (EXISTING_FORK_TITLE_PREFIX_PATTERN.test(baseTitle)) {
+        title = baseTitle.slice(0, MAX_SESSION_TITLE_LENGTH);
+      } else {
+        const maxBaseLength = MAX_SESSION_TITLE_LENGTH - FORK_TITLE_PREFIX.length;
+        title = `${FORK_TITLE_PREFIX}${baseTitle.slice(0, maxBaseLength)}`;
+      }
+    }
+
+    const snapshot = await this.eventStore.load(sessionId);
+    const newSessionId = randomUUID();
+    let forked: ReturnType<typeof buildForkedSessionEvents>;
+    try {
+      forked = buildForkedSessionEvents(snapshot.events, {
+        ...(input.includeTargetEvent === undefined
+          ? {}
+          : { includeTargetEvent: input.includeTargetEvent }),
+        newSessionId,
+        ...(input.upToEventSeq === undefined ? {} : { upToEventSeq: input.upToEventSeq }),
+      });
+    } catch (error: unknown) {
+      if (error instanceof SessionForkError) {
+        throw new SessionServiceError(SessionErrorCode.FORK_TARGET_INVALID, error.message);
+      }
+      throw error;
+    }
+
+    // 先写 JSONL 再写 SQLite 索引与暂存记忆；索引失败时清理孤儿文件与记录。
+    await this.eventStore.writeInitialEvents(newSessionId, forked.events);
+    let created: SessionRecord;
+    let sessionCreated = false;
+    try {
+      const createdAt = Date.now();
+      created = this.sessions.create({
+        createdAt,
+        forkedFromEventSeq: forked.effectiveSourceEventSeq,
+        forkedFromSessionId: sourceSession.id,
+        id: newSessionId,
+        lastSeq: forked.events.length,
+        modelId,
+        providerId,
+        thinkingLevel,
+        title,
+        workspaceId: sourceSession.workspaceId,
+      });
+      sessionCreated = true;
+      if (this.provisionalMemories && forked.includedRunIds.length > 0) {
+        this.provisionalMemories.copySessionProvisionalMemories({
+          includedRunIds: forked.includedRunIds,
+          sourceSessionId: sourceSession.id,
+          targetSessionId: newSessionId,
+          workspaceId: sourceSession.workspaceId,
+        });
+      }
+    } catch (error: unknown) {
+      if (sessionCreated) {
+        this.sessions.delete(newSessionId);
+      }
+      await this.eventStore.deleteSessionFile(newSessionId);
+      throw error;
+    }
+
+    // 派生搜索索引刷新失败不回滚已持久化的会话。
+    try {
+      await this.ensureSessionSearchIndex(newSessionId, undefined);
+    } catch (error: unknown) {
+      this.onBackgroundError(error, {
+        providerId,
+        runId: "session-fork-search-index",
+        sessionId: newSessionId,
+      });
+    }
+
+    return {
+      ...(forked.prefill === undefined ? {} : { prefill: forked.prefill }),
+      session: { ...created, isRunning: false },
+    };
   }
 
   public list(archived = false): readonly (SessionRecord & { isRunning: boolean })[] {

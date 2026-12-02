@@ -6,6 +6,8 @@ import { SessionEventsController } from "../controllers/session-events-controlle
 import {
   type CreateSessionDto,
   CreateSessionDtoSchema,
+  type ForkSessionDto,
+  ForkSessionDtoSchema,
   type ResolveApprovalDto,
   ResolveApprovalDtoSchema,
   type ResolveInputDto,
@@ -53,6 +55,7 @@ import type { SessionService } from "../services/session-service.js";
 import type { SessionEventBroker } from "../sse/session-event-broker.js";
 import { ApiErrorVoSchema } from "../vo/auth-vo.js";
 import {
+  ForkSessionVoSchema,
   HarnessEventVoSchema,
   PendingToolApprovalVoSchema,
   PendingUserInputVoSchema,
@@ -121,6 +124,18 @@ export async function registerSessionRoutes(
       },
     },
     controller.create,
+  );
+
+  server.post<{ Body: ForkSessionDto | undefined; Params: SessionParamsDto }>(
+    "/api/sessions/:sessionId/fork",
+    {
+      schema: {
+        body: Type.Optional(ForkSessionDtoSchema),
+        params: SessionParamsDtoSchema,
+        response: { 200: ForkSessionVoSchema, ...errors },
+      },
+    },
+    controller.fork,
   );
 
   server.get<{ Params: SessionCheckpointParamsDto }>(

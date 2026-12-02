@@ -60,6 +60,7 @@ export interface AgentTraceRecord {
   raw: Readonly<Record<string, unknown>>;
   request?: number;
   source: string;
+  sourceEventSeq?: number;
   startMs: number;
   status: AgentTraceStatus;
   summary: string;

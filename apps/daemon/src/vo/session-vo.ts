@@ -1,10 +1,12 @@
 import { ApprovalRequestKind, UserInputRequestKind } from "@pi-harness/agent-runtime";
 import { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
+import { RunMode, UserContextReferenceKind } from "@pi-harness/agent-runtime/user-input";
 import { type Static, Type } from "typebox";
 
 export const HarnessEventVoSchema = Type.Object({
   data: Type.Unknown(),
   id: Type.String({ minLength: 1 }),
+  inherited: Type.Optional(Type.Literal(true)),
   runId: Type.Optional(Type.String({ minLength: 1 })),
   seq: Type.Integer({ minimum: 1 }),
   sessionId: Type.String({ minLength: 1 }),
@@ -14,6 +16,9 @@ export const HarnessEventVoSchema = Type.Object({
 
 export const SessionVoSchema = Type.Object({
   createdAt: Type.Integer({ minimum: 0 }),
+  forkedFromEventSeq: Type.Optional(Type.Integer({ minimum: 1 })),
+  forkedFromSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  forkedFromSessionTitle: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   id: Type.String({ minLength: 1 }),
   isRunning: Type.Optional(Type.Boolean()),
   lastSeq: Type.Integer({ minimum: 0 }),
@@ -35,6 +40,29 @@ export const SessionVoSchema = Type.Object({
 });
 
 export type SessionVo = Static<typeof SessionVoSchema>;
+
+export const ForkSessionPrefillVoSchema = Type.Object({
+  hadAttachments: Type.Boolean(),
+  mode: Type.Optional(Type.Union([Type.Literal(RunMode.DEFAULT), Type.Literal(RunMode.PLAN)])),
+  prompt: Type.String(),
+  references: Type.Array(
+    Type.Object({
+      kind: Type.Union([
+        Type.Literal(UserContextReferenceKind.FILE),
+        Type.Literal(UserContextReferenceKind.FOLDER),
+        Type.Literal(UserContextReferenceKind.IMAGE),
+      ]),
+      path: Type.String({ minLength: 1 }),
+    }),
+  ),
+});
+
+export const ForkSessionVoSchema = Type.Object({
+  prefill: Type.Optional(ForkSessionPrefillVoSchema),
+  session: SessionVoSchema,
+});
+
+export type ForkSessionVo = Static<typeof ForkSessionVoSchema>;
 
 export const SessionListVoSchema = Type.Array(SessionVoSchema);
 

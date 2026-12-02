@@ -147,3 +147,14 @@ export {
   type UserContextReferenceKind as UserContextReferenceKindValue,
   UserInputContextError,
 } from "./user-input.js";
+export {
+  type BuildForkedSessionEventsOptions,
+  type BuildForkedSessionEventsResult,
+  buildForkedSessionEvents,
+  collectForkableEvents,
+  type ForkableEventDescriptor,
+  type ForkedSessionPrefill,
+  SessionForkError,
+  SessionForkErrorCode,
+  type SessionForkErrorCode as SessionForkErrorCodeValue,
+} from "./utils/session-fork.js";

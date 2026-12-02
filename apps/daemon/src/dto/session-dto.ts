@@ -141,6 +141,17 @@ export const CreateSessionDtoSchema = Type.Object({
 
 export type CreateSessionDto = Static<typeof CreateSessionDtoSchema>;
 
+export const ForkSessionDtoSchema = Type.Object({
+  includeTargetEvent: Type.Optional(Type.Boolean()),
+  modelId: Type.Optional(IdentifierSchema),
+  providerId: Type.Optional(IdentifierSchema),
+  thinkingLevel: Type.Optional(ThinkingLevelSchema),
+  title: Type.Optional(Type.String({ maxLength: 200, minLength: 1 })),
+  upToEventSeq: Type.Optional(Type.Integer({ minimum: 1 })),
+});
+
+export type ForkSessionDto = Static<typeof ForkSessionDtoSchema>;
+
 export const UpdateSessionDtoSchema = Type.Object(
   {
     archived: Type.Optional(Type.Boolean()),

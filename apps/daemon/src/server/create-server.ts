@@ -254,6 +254,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
       server.log.error({ err: error, ...context }, "Session run failed outside Agent events");
     },
     protectedPaths,
+    database.dreaming,
   );
   dreamingWorker = new DreamingWorkerHost(
     {

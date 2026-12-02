@@ -18,6 +18,7 @@ import {
   useMediaQuery,
 } from "@heroui/react";
 import type { HarnessEvent } from "@pi-harness/agent-runtime/harness-event";
+import { collectForkableEvents } from "@pi-harness/agent-runtime/session-fork";
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { AGENT_TRACE_STATUS_LABELS } from "../constants/agent-trace";
 import {
@@ -38,11 +39,13 @@ import { TraceTimeline } from "./trace-timeline";
 
 export interface AgentTraceViewProps {
   events: readonly HarnessEvent[];
+  isForking?: boolean;
+  onForkAtEvent?: (upToEventSeq: number, includeTargetEvent: boolean) => Promise<void>;
 }
 
 const ROOT_AGENT_TRACE_KEY = "root";
 
-export function AgentTraceView({ events }: AgentTraceViewProps) {
+export function AgentTraceView({ events, isForking = false, onForkAtEvent }: AgentTraceViewProps) {
   const [range, setRange] = useState<AgentTraceRange | null>(null);
   const [search, setSearch] = useState("");
   const [isMobileDetailOpen, setIsMobileDetailOpen] = useState(false);
@@ -98,6 +101,21 @@ export function AgentTraceView({ events }: AgentTraceViewProps) {
   }, [deferredSearch, trace]);
 
   const selectedRecord = trace?.records.find((record) => record.id === selectedRecordId) ?? null;
+  const forkableEvents = useMemo(() => collectForkableEvents(events), [events]);
+  const selectedRecordForkTarget =
+    !isSubAgent && selectedRecord?.sourceEventSeq !== undefined
+      ? forkableEvents.get(selectedRecord.sourceEventSeq)
+      : undefined;
+  const handleForkSelectedRecord = useCallback(() => {
+    if (
+      !onForkAtEvent ||
+      selectedRecord?.sourceEventSeq === undefined ||
+      selectedRecordForkTarget === undefined
+    ) {
+      return;
+    }
+    void onForkAtEvent(selectedRecord.sourceEventSeq, selectedRecordForkTarget.includeTargetEvent);
+  }, [onForkAtEvent, selectedRecord, selectedRecordForkTarget]);
   const childTrace =
     selectedRecord?.kind === AgentTraceRecordKind.TOOL
       ? subAgentTraces.find(
@@ -317,12 +335,17 @@ export function AgentTraceView({ events }: AgentTraceViewProps) {
         {selectedRecord ? (
           <div className="hidden min-h-0 min-w-0 w-[clamp(320px,32%,400px)] max-w-[calc(100%-280px)] flex-col border-l border-separator md:flex">
             <TraceDetailPanel
+              canFork={selectedRecordForkTarget !== undefined}
+              isForking={isForking}
               isRequestSelected={selectedRequestRecordId === selectedRecord.id}
               isSubAgent={isSubAgent}
               key={selectedRecord.id}
               record={selectedRecord}
               step={selectedStep}
               onClose={handleDetailClose}
+              {...(selectedRecordForkTarget !== undefined && onForkAtEvent
+                ? { onFork: handleForkSelectedRecord }
+                : {})}
               onOpenAssistant={handleAssistantOpen}
               onOpenRequest={handleRequestOpen}
               {...(childTrace
@@ -344,12 +367,17 @@ export function AgentTraceView({ events }: AgentTraceViewProps) {
               <Drawer.Handle className="pt-2" />
               <Drawer.Body className="m-0! min-h-0 p-0!">
                 <TraceDetailPanel
+                  canFork={selectedRecordForkTarget !== undefined}
+                  isForking={isForking}
                   isRequestSelected={selectedRequestRecordId === selectedRecord.id}
                   isSubAgent={isSubAgent}
                   key={selectedRecord.id}
                   record={selectedRecord}
                   step={selectedStep}
                   onClose={() => setIsMobileDetailOpen(false)}
+                  {...(selectedRecordForkTarget !== undefined && onForkAtEvent
+                    ? { onFork: handleForkSelectedRecord }
+                    : {})}
                   onOpenAssistant={handleAssistantOpen}
                   onOpenRequest={handleRequestOpen}
                   {...(childTrace

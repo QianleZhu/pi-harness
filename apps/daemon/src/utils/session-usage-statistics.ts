@@ -63,6 +63,8 @@ export function summarizeUsageStatistics(
       continue;
     }
     if (event.timestamp < since || event.timestamp >= until) continue;
+    // 分叉物理继承的历史事件仅保留原始 token 展示，不重复计入全局用量统计。
+    if (event.inherited === true) continue;
 
     const data = isPlainObject(event.data) ? event.data : null;
     const isSubagent =

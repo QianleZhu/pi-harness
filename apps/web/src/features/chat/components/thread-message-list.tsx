@@ -4,6 +4,7 @@ import {
   type GenerativeUiNode,
   GenerativeUiNodeType,
 } from "@pi-harness/agent-runtime/generative-ui";
+import type { ForkableEventDescriptor } from "@pi-harness/agent-runtime/session-fork";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useReducedMotion } from "motion/react";
 import {
@@ -30,9 +31,12 @@ import { getConversationTurnAnchorId } from "../utils/conversation-turns";
 import { ThreadMessage } from "./thread-message/index";
 
 export interface ThreadMessageListProps {
+  forkableEvents?: ReadonlyMap<number, ForkableEventDescriptor>;
+  isForking?: boolean;
   messages: readonly ChatMessage[];
   onBeforeMessageEdit?: () => void;
   onBeforeTurnNavigate?: () => void;
+  onForkAtEvent?: (upToEventSeq: number, includeTargetEvent: boolean) => Promise<void>;
   onRetryUserMessage?: (messageEventId: string, prompt: string) => Promise<void>;
   onSearchTargetComplete?: () => void;
   onSendPrompt?: (prompt: string) => Promise<void>;
@@ -231,19 +235,25 @@ function estimateItemSize(item: ThreadMessageListItem | undefined): number {
 }
 
 const SearchTargetMessage = memo(function SearchTargetMessage({
+  forkableEvents,
+  isForking = false,
   isLastUserMessage = false,
   message,
   onComplete,
   onEditingChange,
+  onForkAtEvent,
   onRetryUserMessage,
   onSendPrompt,
   query,
   targetMessageId,
 }: {
+  forkableEvents?: ReadonlyMap<number, ForkableEventDescriptor>;
+  isForking?: boolean;
   isLastUserMessage?: boolean;
   message: ChatMessage;
   onComplete?: () => void;
   onEditingChange?: (isEditing: boolean) => void;
+  onForkAtEvent?: (upToEventSeq: number, includeTargetEvent: boolean) => Promise<void>;
   onRetryUserMessage?: (messageEventId: string, prompt: string) => Promise<void>;
   onSendPrompt?: (prompt: string) => Promise<void>;
   query: string;
@@ -252,9 +262,12 @@ const SearchTargetMessage = memo(function SearchTargetMessage({
   if (message.id !== targetMessageId) {
     return (
       <ThreadMessage
+        {...(forkableEvents ? { forkableEvents } : {})}
+        isForking={isForking}
         isLastUserMessage={isLastUserMessage}
         message={message}
         {...(onEditingChange ? { onEditingChange } : {})}
+        {...(onForkAtEvent ? { onForkAtEvent } : {})}
         {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
         {...(onSendPrompt ? { onSendPrompt } : {})}
       />
@@ -264,9 +277,12 @@ const SearchTargetMessage = memo(function SearchTargetMessage({
     <div data-search-target="true">
       <SearchHighlightProvider query={query} {...(onComplete ? { onComplete } : {})}>
         <ThreadMessage
+          {...(forkableEvents ? { forkableEvents } : {})}
+          isForking={isForking}
           isLastUserMessage={isLastUserMessage}
           message={message}
           {...(onEditingChange ? { onEditingChange } : {})}
+          {...(onForkAtEvent ? { onForkAtEvent } : {})}
           {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
           {...(onSendPrompt ? { onSendPrompt } : {})}
         />
@@ -330,9 +346,12 @@ const IntermediateTurn = memo(function IntermediateTurn({
 const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessageListProps>(
   function ThreadMessageList(
     {
+      forkableEvents,
+      isForking = false,
       messages,
       onBeforeMessageEdit,
       onBeforeTurnNavigate,
+      onForkAtEvent,
       onRetryUserMessage,
       onSearchTargetComplete,
       onSendPrompt,
@@ -558,9 +577,12 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
         >
           {item.kind === "message" ? (
             <SearchTargetMessage
+              {...(forkableEvents ? { forkableEvents } : {})}
+              isForking={isForking}
               isLastUserMessage={item.message.id === lastUserMessageId}
               message={item.message}
               onEditingChange={handleEditingChange}
+              {...(onForkAtEvent ? { onForkAtEvent } : {})}
               {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
               {...(onSendPrompt ? { onSendPrompt } : {})}
               query={searchTarget?.query ?? ""}
@@ -603,9 +625,12 @@ const ThreadMessageListInner = forwardRef<ThreadMessageListHandle, ThreadMessage
           onMouseLeave={() => setHoveredTurnId(null)}
         >
           <SearchTargetMessage
+            {...(forkableEvents ? { forkableEvents } : {})}
+            isForking={isForking}
             isLastUserMessage={message.id === lastUserMessageId}
             message={message}
             onEditingChange={handleEditingChange}
+            {...(onForkAtEvent ? { onForkAtEvent } : {})}
             {...(onRetryUserMessage ? { onRetryUserMessage } : {})}
             {...(onSendPrompt ? { onSendPrompt } : {})}
             query={searchTarget?.query ?? ""}

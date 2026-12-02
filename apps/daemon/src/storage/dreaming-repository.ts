@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
   type DreamingMemoryChange,
@@ -231,6 +232,63 @@ export class SqliteDreamingRepository {
       )
       .all(workspaceId)
       .map(mapProvisionalMemory);
+  }
+
+  // 会话分叉时，将源会话截断范围内已包含 Run 对应的待审暂存记忆物理拷贝到新会话。
+  public copySessionProvisionalMemories(input: {
+    workspaceId: string;
+    sourceSessionId: string;
+    targetSessionId: string;
+    includedRunIds: readonly string[];
+  }): number {
+    if (input.includedRunIds.length === 0) return 0;
+    const placeholders = input.includedRunIds.map(() => "?").join(", ");
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const sourceRows = this.database
+        .prepare(
+          `SELECT run_id, content, normalized_content, applicability, evidence_status, created_at
+           FROM provisional_memories
+           WHERE workspace_id = ? AND session_id = ? AND run_id IN (${placeholders})
+           ORDER BY created_at ASC, id ASC`,
+        )
+        .all(input.workspaceId, input.sourceSessionId, ...input.includedRunIds);
+
+      if (sourceRows.length === 0) {
+        this.database.exec("COMMIT");
+        return 0;
+      }
+
+      const insert = this.database.prepare(
+        `INSERT INTO provisional_memories
+         (id, workspace_id, session_id, run_id, content, normalized_content, applicability, evidence_status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const seenNormalized = new Set<string>();
+      let copied = 0;
+      for (const row of sourceRows) {
+        const normalizedContent = String(row.normalized_content);
+        if (seenNormalized.has(normalizedContent)) continue;
+        seenNormalized.add(normalizedContent);
+        insert.run(
+          randomUUID(),
+          input.workspaceId,
+          input.targetSessionId,
+          String(row.run_id),
+          String(row.content),
+          normalizedContent,
+          row.applicability === null ? null : String(row.applicability),
+          String(row.evidence_status),
+          Number(row.created_at),
+        );
+        copied += 1;
+      }
+      this.database.exec("COMMIT");
+      return copied;
+    } catch (error: unknown) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   // 读取当前跨项目全局记忆发布版本及其不可变副本。
@@ -810,7 +868,9 @@ export class SqliteDreamingRepository {
       const current =
         existingRow ??
         this.database
-          .prepare("SELECT * FROM memories WHERE id = ? AND workspace_id = ? AND scope = 'workspace'")
+          .prepare(
+            "SELECT * FROM memories WHERE id = ? AND workspace_id = ? AND scope = 'workspace'",
+          )
           .get(targetMemoryId, workspaceId);
       if (!current) throw new Error("Dreaming memory not found");
       // 若更新后的正文与另一条不同 ID 的工作区记忆重复，拒绝静默覆盖。

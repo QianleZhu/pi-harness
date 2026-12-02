@@ -13,14 +13,20 @@ import { MessageActions } from "../message-actions";
 import { MessageAttachments } from "./message-attachments";
 
 export function UserThreadMessage({
+  canFork = false,
+  isForking = false,
   isLastUserMessage,
   message,
   onEditingChange,
+  onForkAtEvent,
   onRetryUserMessage,
 }: {
+  canFork?: boolean;
+  isForking?: boolean;
   isLastUserMessage: boolean;
   message: ChatUserMessage;
   onEditingChange?: (isEditing: boolean) => void;
+  onForkAtEvent?: (upToEventSeq: number, includeTargetEvent: boolean) => Promise<void>;
   onRetryUserMessage?: (messageEventId: string, prompt: string) => Promise<void>;
 }) {
   const [content, setContent] = useState(message.content);
@@ -111,11 +117,21 @@ export function UserThreadMessage({
       {draft === null ? (
         <MessageActions
           content={content}
+          isForking={isForking}
           {...(isLastUserMessage && content && onRetryUserMessage
             ? {
                 onEdit: () => {
                   onEditingChange?.(true);
                   setDraft(content);
+                },
+              }
+            : {})}
+          {...(canFork && message.sourceEventSeq !== undefined && onForkAtEvent
+            ? {
+                onFork: () => {
+                  if (message.sourceEventSeq !== undefined) {
+                    void onForkAtEvent(message.sourceEventSeq, false);
+                  }
                 },
               }
             : {})}

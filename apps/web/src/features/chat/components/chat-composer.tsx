@@ -63,6 +63,7 @@ import { ApprovalPolicySelect, mcpServersQueryOptions, useAppSettings } from "..
 import { SkillIcon, skillCollectionQueryOptions, skillListQueryOptions } from "../../skills";
 import { workspaceContextItemsQueryOptions } from "../api/workspace-queries";
 import type { ChatWorkspace } from "../data/chat";
+import { useForkPrefillStore } from "../state/fork-prefill-store";
 import { useNewChatStore } from "../state/new-chat-store";
 import {
   createRunInputAttachment,
@@ -375,6 +376,48 @@ export const ChatComposer = memo(function ChatComposer({
   const isSubmittingRef = useRef(false);
   const addMenuHoverCloseTimeoutRef = useRef<number | null>(null);
   const status = statusProp ?? internalStatus;
+  const pendingForkPrefill = useForkPrefillStore((state) =>
+    conversationId && state.pending?.sessionId === conversationId ? state.pending : null,
+  );
+  const clearForkPrefill = useForkPrefillStore((state) => state.clearPrefill);
+
+  useEffect(() => {
+    if (!pendingForkPrefill || !conversationId) return;
+    let editorValue = pendingForkPrefill.prompt;
+    const prefixTokens: string[] = [];
+    if (pendingForkPrefill.mode === RunMode.PLAN) {
+      prefixTokens.push(createChatComposerTokenValue(PLAN_MODE_TOKEN));
+    }
+    for (const reference of pendingForkPrefill.references) {
+      const tokenKind =
+        reference.kind === UserContextReferenceKind.IMAGE
+          ? ChatComposerTokenKind.IMAGE
+          : reference.kind === UserContextReferenceKind.FOLDER
+            ? ChatComposerTokenKind.FOLDER
+            : ChatComposerTokenKind.FILE;
+      const tokenValue = createChatComposerTokenValue({
+        id: reference.path,
+        kind: tokenKind,
+        label: reference.path,
+      });
+      const mentionText = `@${reference.path}`;
+      if (editorValue.includes(mentionText)) {
+        editorValue = editorValue.replace(mentionText, tokenValue);
+      } else {
+        prefixTokens.push(tokenValue);
+      }
+    }
+    const nextValue = [...prefixTokens, editorValue].filter(Boolean).join(" ");
+    clearForkPrefill(conversationId);
+    const frame = window.requestAnimationFrame(() => {
+      editorRef.current?.setValue(nextValue);
+      editorRef.current?.focus();
+    });
+    if (pendingForkPrefill.hadAttachments) {
+      toast("原消息包含的附件未自动带入，如需使用请重新添加");
+    }
+    return () => window.cancelAnimationFrame(frame);
+  }, [clearForkPrefill, conversationId, pendingForkPrefill]);
 
   useEffect(() => {
     attachmentsRef.current = attachments;

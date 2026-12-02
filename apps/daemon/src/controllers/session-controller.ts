@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 import type { HarnessConfig } from "../config/index.js";
 import type {
   CreateSessionDto,
+  ForkSessionDto,
   ResolveApprovalDto,
   ResolveInputDto,
   RetryUserMessageDto,
@@ -31,6 +32,7 @@ import { ProviderServiceError } from "../services/provider-service.js";
 import { type SessionService, SessionServiceError } from "../services/session-service.js";
 import { isMutationRequestAllowed, rejectMutation } from "../utils/request-security.js";
 import type {
+  ForkSessionVo,
   PendingToolApprovalVo,
   PendingUserInputVo,
   QueuedRunInputVo,
@@ -77,6 +79,31 @@ export class SessionController {
     if (!isMutationRequestAllowed(this.config, request)) return rejectMutation(reply);
     try {
       return await this.sessions.create(request.body);
+    } catch (error: unknown) {
+      return this.sendError(request, reply, error);
+    }
+  };
+
+  public fork = async (
+    request: FastifyRequest<{ Body: ForkSessionDto | undefined; Params: SessionParamsDto }>,
+    reply: FastifyReply,
+  ): Promise<FastifyReply | ForkSessionVo> => {
+    if (!isMutationRequestAllowed(this.config, request)) return rejectMutation(reply);
+    try {
+      const result = await this.sessions.fork(request.params.sessionId, request.body ?? {});
+      return {
+        ...(result.prefill === undefined
+          ? {}
+          : {
+              prefill: {
+                hadAttachments: result.prefill.hadAttachments,
+                ...(result.prefill.mode === undefined ? {} : { mode: result.prefill.mode }),
+                prompt: result.prefill.prompt,
+                references: [...result.prefill.references],
+              },
+            }),
+        session: result.session,
+      };
     } catch (error: unknown) {
       return this.sendError(request, reply, error);
     }

@@ -8,10 +8,12 @@ import {
   ThinkingLevel,
   type ThinkingLevel as ThinkingLevelValue,
 } from "@pi-harness/agent-runtime/thinking-level";
-import type {
-  QueuedRunInput,
-  RunUserInput,
-  UserInputSubmission,
+import {
+  type QueuedRunInput,
+  RunMode,
+  type RunUserInput,
+  UserContextReferenceKind,
+  type UserInputSubmission,
 } from "@pi-harness/agent-runtime/user-input";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
@@ -19,6 +21,9 @@ import { apiRequest } from "../../../api/request";
 
 const SessionSchema = Type.Object({
   createdAt: Type.Integer({ minimum: 0 }),
+  forkedFromEventSeq: Type.Optional(Type.Integer({ minimum: 1 })),
+  forkedFromSessionId: Type.Optional(Type.String({ minLength: 1 })),
+  forkedFromSessionTitle: Type.Optional(Type.Union([Type.String({ minLength: 1 }), Type.Null()])),
   id: Type.String({ minLength: 1 }),
   isRunning: Type.Optional(Type.Boolean()),
   lastSeq: Type.Integer({ minimum: 0 }),
@@ -42,6 +47,7 @@ const SessionSchema = Type.Object({
 const HarnessEventSchema = Type.Object({
   data: Type.Unknown(),
   id: Type.String({ minLength: 1 }),
+  inherited: Type.Optional(Type.Literal(true)),
   runId: Type.Optional(Type.String({ minLength: 1 })),
   seq: Type.Integer({ minimum: 1 }),
   sessionId: Type.String({ minLength: 1 }),
@@ -518,4 +524,52 @@ export async function getSessionEvent(
     signal ? { signal } : undefined,
   );
   return parseEvent(await response.json());
+}
+
+const ForkSessionPrefillSchema = Type.Object({
+  hadAttachments: Type.Boolean(),
+  mode: Type.Optional(Type.Union([Type.Literal(RunMode.DEFAULT), Type.Literal(RunMode.PLAN)])),
+  prompt: Type.String(),
+  references: Type.Array(
+    Type.Object({
+      kind: Type.Union([
+        Type.Literal(UserContextReferenceKind.FILE),
+        Type.Literal(UserContextReferenceKind.FOLDER),
+        Type.Literal(UserContextReferenceKind.IMAGE),
+      ]),
+      path: Type.String({ minLength: 1 }),
+    }),
+  ),
+});
+
+const ForkSessionResponseSchema = Type.Object({
+  prefill: Type.Optional(ForkSessionPrefillSchema),
+  session: SessionSchema,
+});
+
+export type ForkSessionPrefill = Static<typeof ForkSessionPrefillSchema>;
+export type ForkSessionResponse = Static<typeof ForkSessionResponseSchema>;
+
+export interface ForkSessionRequestInput {
+  includeTargetEvent?: boolean;
+  modelId?: string;
+  providerId?: string;
+  thinkingLevel?: ThinkingLevelValue;
+  title?: string;
+  upToEventSeq?: number;
+}
+
+export async function forkSession(
+  sessionId: string,
+  input: ForkSessionRequestInput = {},
+): Promise<ForkSessionResponse> {
+  const response = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+    body: JSON.stringify(input),
+    method: "POST",
+  });
+  const body: unknown = await response.json();
+  if (!Value.Check(ForkSessionResponseSchema, body)) {
+    throw new Error("daemon 返回了无效的分叉会话响应");
+  }
+  return body;
 }

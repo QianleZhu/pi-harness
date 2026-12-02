@@ -223,6 +223,8 @@ export interface HarnessEvent<TData = unknown> {
   // 一条事件本身的唯一标识，标识的是“事件”，不是 Session 或 Run
   // 主要用于：sse的id字段、客户端重连时通过 Last-Event-ID 告诉 daemon 最后收到哪条事件
   id: string;
+  // 标记该事件系从父 Session 分叉物理继承而来；保留原始 usage 供展示，但不参与全局用量重复统计。
+  inherited?: true;
   // 会话id
   // 用于：找到对应的 <sessionId>.jsonl，一个session可以包含多个run
   sessionId: SessionId;

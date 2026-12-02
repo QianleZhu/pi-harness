@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { mkdir, open, readFile, stat, truncate } from "node:fs/promises";
+import { mkdir, open, readFile, rm, stat, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
@@ -51,6 +51,7 @@ const USAGE_EVENT_TYPES = new Set<string>([
 const StoredHarnessEventSchema = Type.Object({
   data: Type.Unknown(),
   id: Type.String({ minLength: 1 }),
+  inherited: Type.Optional(Type.Literal(true)),
   runId: Type.Optional(Type.String({ minLength: 1 })),
   seq: Type.Integer({ minimum: 1 }),
   sessionId: Type.String({ minLength: 1 }),
@@ -473,6 +474,64 @@ export class SessionEventStore {
       plan,
       todos,
     };
+  }
+
+  /** 为全新分叉 Session 一次性原子写入初始事件流；目标文件已存在时拒绝覆盖。 */
+  public async writeInitialEvents(
+    sessionId: SessionId,
+    events: readonly HarnessEvent[],
+  ): Promise<void> {
+    const fileName = sessionFileName(sessionId);
+    for (const [index, event] of events.entries()) {
+      if (!shouldPersistSessionEvent(event)) {
+        throw new Error(`Transient event ${event.type} must not be written to Session JSONL`);
+      }
+      if (event.sessionId !== sessionId) {
+        throw new Error("Session event sessionId does not match target session");
+      }
+      if (event.seq !== index + 1) {
+        throw new Error("Initial session event sequence must start at 1 and be contiguous");
+      }
+    }
+
+    this.revisions.set(sessionId, this.getRevision(sessionId) + 1);
+    if (events.length === 0) {
+      this.lastSeqBySession.set(sessionId, 0);
+      return;
+    }
+
+    const payload = events
+      .map((event) =>
+        JSON.stringify({
+          data: event.data,
+          id: event.id,
+          ...(event.inherited === true ? { inherited: true as const } : {}),
+          ...(event.runId === undefined ? {} : { runId: event.runId }),
+          seq: event.seq,
+          sessionId: event.sessionId,
+          timestamp: event.timestamp,
+          type: event.type,
+        }),
+      )
+      .join("\n");
+    const path = join(this.directory, fileName);
+    const handle = await open(path, "wx", 0o600);
+    try {
+      await handle.write(`${payload}\n`);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    this.lastSeqBySession.set(sessionId, events.length);
+  }
+
+  /** 清理初始化失败留下的孤儿 Session JSONL 文件与内存索引。 */
+  public async deleteSessionFile(sessionId: SessionId): Promise<void> {
+    const path = join(this.directory, sessionFileName(sessionId));
+    await rm(path, { force: true });
+    this.lastSeqBySession.delete(sessionId);
+    this.revisions.delete(sessionId);
+    this.writeTails.delete(sessionId);
   }
 
   public async append(event: HarnessEvent): Promise<void> {

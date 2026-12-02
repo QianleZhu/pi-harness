@@ -1,6 +1,6 @@
 "use client";
 
-import { Xmark as X } from "@gravity-ui/icons";
+import { CodeFork, Xmark as X } from "@gravity-ui/icons";
 import { Button, Tooltip } from "@heroui/react";
 import { motion, useReducedMotion } from "motion/react";
 import { memo } from "react";
@@ -22,11 +22,14 @@ const DETAIL_TRANSITION = {
 } as const;
 
 export interface TraceDetailPanelProps {
+  canFork?: boolean;
+  isForking?: boolean;
   isRequestSelected: boolean;
   isSubAgent: boolean;
   record: AgentTraceRecord;
   step: number;
   onClose: () => void;
+  onFork?: () => void;
   onOpenAssistant: (recordId: string) => void;
   onOpenRequest: (recordId: string) => void;
   onOpenSubAgent?: () => void;
@@ -85,11 +88,14 @@ function TraceDetails({
 }
 
 export const TraceDetailPanel = memo(function TraceDetailPanel({
+  canFork = false,
+  isForking = false,
   isRequestSelected,
   isSubAgent,
   record,
   step,
   onClose,
+  onFork,
   onOpenAssistant,
   onOpenRequest,
   onOpenSubAgent,
@@ -121,6 +127,25 @@ export const TraceDetailPanel = memo(function TraceDetailPanel({
                 : `Turn ${record.turn} · Step ${step}`
               : "Session 事件"}
           </span>
+        ) : null}
+        {!isSubAgent && canFork && onFork ? (
+          <Tooltip delay={0}>
+            <Button
+              aria-label="从此试运行"
+              className="h-6 px-2 text-xs"
+              isDisabled={isForking}
+              isPending={isForking}
+              size="sm"
+              variant="tertiary"
+              onPress={onFork}
+            >
+              <CodeFork aria-hidden className="size-3.5" />
+              <span>从此试运行</span>
+            </Button>
+            <Tooltip.Content placement="bottom">
+              从当前节点创建独立试运行会话（不改动原会话，不回滚本地文件）
+            </Tooltip.Content>
+          </Tooltip>
         ) : null}
         <Tooltip delay={0}>
           <Button

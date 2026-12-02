@@ -140,6 +140,7 @@ function readCompletedMessages(event: HarnessEvent, messageId = event.id): ChatM
             ...(harnessUserMessage?.mode === undefined ? {} : { mode: harnessUserMessage.mode }),
             id: event.id,
             sourceEventId: event.id,
+            sourceEventSeq: event.seq,
             timestamp: event.timestamp,
             type: ChatMessageType.USER,
           },
@@ -799,6 +800,7 @@ function projectRunMessages(
     if (message && messagesByRunId.get(event.runId)?.at(-1) === message) {
       Object.assign(message, fileChangeSummary);
       message.actions = "full";
+      message.forkEventSeq = event.seq;
       message.timestamp = event.timestamp;
       return;
     }
@@ -807,6 +809,7 @@ function projectRunMessages(
       ...(message ? { actionContent: message.content } : {}),
       actions: message ? "full" : "timestamp",
       content: "",
+      forkEventSeq: event.seq,
       id: `turn-footer-${event.id}`,
       timestamp: event.timestamp,
       turnId: event.runId,

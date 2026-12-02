@@ -132,6 +132,7 @@ type ChatMessageBase = {
   isIntermediate?: boolean;
   sessionId?: string;
   sourceEventId?: string;
+  sourceEventSeq?: number;
   timestamp?: number;
   turnDurationMs?: number;
   turnId?: string;
@@ -150,6 +151,7 @@ export type ChatAssistantMessage = ChatMessageBase & {
   areFileChangesReverted?: boolean;
   content: string;
   fileChanges?: readonly ChatFileChange[];
+  forkEventSeq?: number;
   image?: ChatMessageImage;
   isStreaming?: boolean;
   type: typeof ChatMessageType.ASSISTANT;

@@ -71,7 +71,15 @@ function ChatTraceSkeleton() {
   );
 }
 
-export function ChatTraceView({ sessionId }: { sessionId: string }) {
+export function ChatTraceView({
+  isForking = false,
+  onForkAtEvent,
+  sessionId,
+}: {
+  isForking?: boolean;
+  onForkAtEvent?: (upToEventSeq: number, includeTargetEvent: boolean) => Promise<void>;
+  sessionId: string;
+}) {
   const query = useQuery(sessionTraceSnapshotQueryOptions(sessionId));
   useSessionEvents(
     sessionId,
@@ -88,7 +96,11 @@ export function ChatTraceView({ sessionId }: { sessionId: string }) {
       workspaceId={query.data.session.workspaceId}
       workspaceRoot={query.data.session.workspaceRoot}
     >
-      <AgentTraceView events={selectSessionEvents(query.data)} />
+      <AgentTraceView
+        events={selectSessionEvents(query.data)}
+        isForking={isForking}
+        {...(onForkAtEvent ? { onForkAtEvent } : {})}
+      />
     </AssistantMarkdownLinkProvider>
   );
 }

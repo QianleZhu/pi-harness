@@ -1,3 +1,4 @@
+import type { ForkableEventDescriptor } from "@pi-harness/agent-runtime/session-fork";
 import type { ReactNode } from "react";
 import { type ChatMessage, ChatMessageType } from "../../data/chat";
 import { AssistantThreadMessage } from "./assistant-thread-message";
@@ -23,8 +24,11 @@ import { WebSearchThreadMessage } from "./web-search-thread-message";
 
 type MessageOfType<T extends ChatMessageType> = Extract<ChatMessage, { type: T }>;
 interface MessageRenderContext {
+  forkableEvents?: ReadonlyMap<number, ForkableEventDescriptor>;
+  isForking?: boolean;
   isLastUserMessage: boolean;
   onEditingChange?: (isEditing: boolean) => void;
+  onForkAtEvent?: (upToEventSeq: number, includeTargetEvent: boolean) => Promise<void>;
   onRetryUserMessage?: (messageEventId: string, prompt: string) => Promise<void>;
   onSendPrompt?: (prompt: string) => Promise<void>;
 }
@@ -46,9 +50,20 @@ function createMessageRenderStrategy<T extends ChatMessageType>(
 }
 
 export const MESSAGE_RENDER_STRATEGIES = {
-  [ChatMessageType.ASSISTANT]: createMessageRenderStrategy(ChatMessageType.ASSISTANT, (message) => (
-    <AssistantThreadMessage message={message} />
-  )),
+  [ChatMessageType.ASSISTANT]: createMessageRenderStrategy(
+    ChatMessageType.ASSISTANT,
+    (message, context) => (
+      <AssistantThreadMessage
+        canFork={
+          message.forkEventSeq !== undefined &&
+          context.forkableEvents?.get(message.forkEventSeq)?.includeTargetEvent === true
+        }
+        isForking={context.isForking ?? false}
+        message={message}
+        {...(context.onForkAtEvent ? { onForkAtEvent: context.onForkAtEvent } : {})}
+      />
+    ),
+  ),
   [ChatMessageType.CODE]: createMessageRenderStrategy(ChatMessageType.CODE, (message) => (
     <CodeThreadMessage message={message} />
   )),
@@ -119,9 +134,15 @@ export const MESSAGE_RENDER_STRATEGIES = {
   ),
   [ChatMessageType.USER]: createMessageRenderStrategy(ChatMessageType.USER, (message, context) => (
     <UserThreadMessage
+      canFork={
+        message.sourceEventSeq !== undefined &&
+        context.forkableEvents?.get(message.sourceEventSeq)?.includeTargetEvent === false
+      }
+      isForking={context.isForking ?? false}
       isLastUserMessage={context.isLastUserMessage}
       message={message}
       {...(context.onEditingChange ? { onEditingChange: context.onEditingChange } : {})}
+      {...(context.onForkAtEvent ? { onForkAtEvent: context.onForkAtEvent } : {})}
       {...(context.onRetryUserMessage ? { onRetryUserMessage: context.onRetryUserMessage } : {})}
     />
   )),

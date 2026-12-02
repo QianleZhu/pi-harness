@@ -133,6 +133,9 @@ export interface FileOpenApplicationSetting {
 
 export interface SessionRecord {
   createdAt: number;
+  forkedFromEventSeq?: number;
+  forkedFromSessionId?: string;
+  forkedFromSessionTitle?: string | null;
   id: string;
   lastSeq: number;
   modelId: string;
@@ -155,7 +158,10 @@ export interface WorkspaceRecord {
 
 export interface CreateSessionRecord {
   createdAt: number;
+  forkedFromEventSeq?: number;
+  forkedFromSessionId?: string;
   id: string;
+  lastSeq?: number;
   modelId: string;
   providerId: string;
   thinkingLevel: ThinkingLevel;
@@ -184,6 +190,7 @@ export interface SessionSearchMessageMatch {
 
 export interface SessionRepository {
   create(session: CreateSessionRecord): SessionRecord;
+  delete(sessionId: string): boolean;
   find(sessionId: string): SessionRecord | null;
   list(archived?: boolean): readonly SessionRecord[];
   listIds(): readonly string[];
@@ -318,8 +325,18 @@ function mapSession(row: DatabaseRow): SessionRecord {
   if (!isThinkingLevel(thinkingLevel)) {
     throw new Error("Invalid database value for thinking_level");
   }
+  const forkedFromSessionId = readNullableString(row, "forked_from_session_id");
+  const forkedFromEventSeq = readNullableNumber(row, "forked_from_event_seq");
+  const forkedFromSessionTitle = readNullableString(row, "forked_from_session_title");
   return {
     createdAt: readRequiredNumber(row, "created_at"),
+    ...(forkedFromEventSeq === null ? {} : { forkedFromEventSeq }),
+    ...(forkedFromSessionId === null
+      ? {}
+      : {
+          forkedFromSessionId,
+          forkedFromSessionTitle,
+        }),
     id: readRequiredString(row, "id"),
     lastSeq: readRequiredNumber(row, "last_seq"),
     modelId: readRequiredString(row, "model_id"),
@@ -889,8 +906,9 @@ class SqliteSessionRepository implements SessionRepository {
       .prepare(
         `INSERT INTO sessions (
            id, workspace_id, provider_id, model_id, thinking_level, title, last_seq,
+           forked_from_session_id, forked_from_event_seq,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -899,6 +917,9 @@ class SqliteSessionRepository implements SessionRepository {
         session.modelId,
         session.thinkingLevel,
         session.title,
+        session.lastSeq ?? 0,
+        session.forkedFromSessionId ?? null,
+        session.forkedFromEventSeq ?? null,
         session.createdAt,
         session.createdAt,
       );
@@ -907,12 +928,20 @@ class SqliteSessionRepository implements SessionRepository {
     return created;
   }
 
+  public delete(sessionId: string): boolean {
+    return this.database.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId).changes > 0;
+  }
+
   public find(sessionId: string): SessionRecord | null {
     const row = this.database
       .prepare(
-        `SELECT sessions.*, workspaces.root_path AS workspace_root
+        `SELECT sessions.*,
+                workspaces.root_path AS workspace_root,
+                source_sessions.title AS forked_from_session_title
          FROM sessions
          INNER JOIN workspaces ON workspaces.id = sessions.workspace_id
+         LEFT JOIN sessions AS source_sessions
+           ON source_sessions.id = sessions.forked_from_session_id
          WHERE sessions.id = ?`,
       )
       .get(sessionId) as DatabaseRow | undefined;
@@ -922,9 +951,13 @@ class SqliteSessionRepository implements SessionRepository {
   public list(archived = false): readonly SessionRecord[] {
     const rows = this.database
       .prepare(
-        `SELECT sessions.*, workspaces.root_path AS workspace_root
+        `SELECT sessions.*,
+                workspaces.root_path AS workspace_root,
+                source_sessions.title AS forked_from_session_title
          FROM sessions
          INNER JOIN workspaces ON workspaces.id = sessions.workspace_id
+         LEFT JOIN sessions AS source_sessions
+           ON source_sessions.id = sessions.forked_from_session_id
          WHERE sessions.archived_at ${archived ? "IS NOT NULL" : "IS NULL"}
            AND workspaces.removed_at IS NULL
          ORDER BY sessions.updated_at DESC`,

@@ -166,6 +166,12 @@ export const SandboxUi = memo(function SandboxUi(props: SandboxUiProps) {
   }, []);
 
   const preview = isStreaming ? (hasRenderablePreview ? props : null) : lastPreview.current;
+  const cachedHeight = getCachedSandboxHeight(props.cacheKey);
+  // 历史回看或重跑命中高度缓存时直接按上次实测高度占位，避免 isPending 阶段先塌缩到 240px 再弹回；
+  // 仅首次流式生成且尚无预览与缓存时，将加载占位封顶在 240px。
+  const pendingPlaceholderHeight =
+    cachedHeight ??
+    (isStreaming ? Math.min(props.initialHeight, 240) : clampSandboxHeight(props.initialHeight));
   const isLoading = isStreaming || (canRenderFinal && finalState.status === "pending");
   const error = isStreaming
     ? previewError
@@ -202,16 +208,7 @@ export const SandboxUi = memo(function SandboxUi(props: SandboxUiProps) {
       <Card.Content className="flex flex-col gap-2 px-4 pb-4">
         <div
           className="relative isolate overflow-hidden rounded-xl bg-surface"
-          style={
-            !preview && !hasRendered
-              ? {
-                  minHeight: Math.min(
-                    getCachedSandboxHeight(props.cacheKey) ?? props.initialHeight,
-                    240,
-                  ),
-                }
-              : undefined
-          }
+          style={!preview && !hasRendered ? { minHeight: pendingPlaceholderHeight } : undefined}
         >
           {preview && !hasRendered ? (
             <SandboxFrame key="preview" {...preview} onError={setPreviewError} />

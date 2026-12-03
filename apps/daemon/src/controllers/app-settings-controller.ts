@@ -72,7 +72,7 @@ export class AppSettingsController {
   ): Promise<FastifyReply> => {
     if (!isMutationRequestAllowed(this.config, request)) return rejectMutation(reply);
     try {
-      this.settings.revokeComputerUseApp(request.params.bundleId);
+      this.settings.revokeComputerUseApp(request.params.appId);
       return reply.status(204).send();
     } catch (error: unknown) {
       return this.sendError(request, reply, error);
@@ -88,7 +88,7 @@ export class AppSettingsController {
     request.raw.once("aborted", handleAborted);
     try {
       const icon = await this.settings.getComputerUseAppIcon(
-        request.params.bundleId,
+        request.params.appId,
         abortController.signal,
       );
       return icon

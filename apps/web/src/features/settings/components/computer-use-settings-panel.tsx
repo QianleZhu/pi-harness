@@ -9,29 +9,74 @@ import {
   skillQueryKeys,
   updateSkillCollectionApp,
 } from "../../skills";
-import { ComputerUsePermission, getComputerUseAppIconUrl } from "../api/app-settings-api";
+import {
+  ComputerUsePermission,
+  ComputerUsePermissionState,
+  ComputerUsePlatform,
+  getComputerUseAppIconUrl,
+} from "../api/app-settings-api";
 import { useAppSettings } from "../hooks/use-app-settings";
 import { useComputerUsePermissions } from "../hooks/use-computer-use-permissions";
 import { PluginInstallButton } from "./plugin-marketplace-panel";
 import { SettingsCatalogItem } from "./settings-catalog-item";
 import { SettingsPanelHeader } from "./settings-panel-header";
 
-const PERMISSION_STATUS_TEXT = {
-  denied: "未授权",
-  error: "无法读取",
-  granted: "已授权",
-  loading: "读取中…",
-  verifying: "待核对",
-} as const;
-
-type PermissionStatus = keyof typeof PERMISSION_STATUS_TEXT;
+type PermissionRowStatus =
+  | "denied"
+  | "error"
+  | "granted"
+  | "loading"
+  | "not_required"
+  | "unknown"
+  | "verifying";
 
 const PERMISSION_STATUS_COLOR = {
   denied: "warning",
   error: "danger",
   granted: "success",
+  not_required: "success",
+  unknown: "default",
   verifying: "accent",
 } as const;
+
+function getPermissionStatusLabel(
+  status: Exclude<PermissionRowStatus, "loading">,
+  isMacOs: boolean,
+): string {
+  switch (status) {
+    case "granted":
+      return isMacOs ? "已授权" : "已就绪";
+    case "not_required":
+      return "无需授权";
+    case "denied":
+      return isMacOs ? "未授权" : "未就绪";
+    case "unknown":
+      return "待确认";
+    case "verifying":
+      return "待核对";
+    case "error":
+      return "无法读取";
+  }
+}
+
+function resolvePermissionRowStatus(
+  sharedStatus: "loading" | "error" | null,
+  isVerifying: boolean,
+  state: ComputerUsePermissionState | undefined,
+): PermissionRowStatus {
+  if (sharedStatus !== null) return sharedStatus;
+  if (isVerifying) return "verifying";
+  switch (state) {
+    case ComputerUsePermissionState.GRANTED:
+      return "granted";
+    case ComputerUsePermissionState.NOT_REQUIRED:
+      return "not_required";
+    case ComputerUsePermissionState.DENIED:
+      return "denied";
+    default:
+      return "unknown";
+  }
+}
 
 export function ComputerUseSettingsPanel() {
   const queryClient = useQueryClient();
@@ -97,11 +142,28 @@ export function ComputerUseSettingsPanel() {
     verifyingPermissions,
   } = useComputerUsePermissions();
   const allowedApps = settings?.computerUseAllowedApps ?? [];
-  const sharedPermissionStatus: PermissionStatus | null =
+  const sharedPermissionStatus: "loading" | "error" | null =
     isLoadingPermissions || isRefreshing ? "loading" : permissionsError ? "error" : null;
+  const isMacOs = permissions?.platform === ComputerUsePlatform.MACOS;
 
-  const revoke = (bundleId: string) => {
-    void revokeComputerUseApp(bundleId)
+  const accessibilityStatus = resolvePermissionRowStatus(
+    sharedPermissionStatus,
+    verifyingPermissions.has(ComputerUsePermission.ACCESSIBILITY),
+    permissions?.accessibility.state,
+  );
+  const screenRecordingStatus = resolvePermissionRowStatus(
+    sharedPermissionStatus,
+    verifyingPermissions.has(ComputerUsePermission.SCREEN_RECORDING),
+    permissions?.screenRecording.state,
+  );
+
+  const accessibilityHint =
+    permissions?.accessibility.suggestion ?? permissions?.accessibility.message;
+  const screenRecordingHint =
+    permissions?.screenRecording.suggestion ?? permissions?.screenRecording.message;
+
+  const revoke = (appId: string) => {
+    void revokeComputerUseApp(appId)
       .then(() => toast.success("已撤销应用授权"))
       .catch((cause: unknown) => {
         toast.danger(cause instanceof Error ? cause.message : "撤销应用授权失败");
@@ -123,7 +185,7 @@ export function ComputerUseSettingsPanel() {
   return (
     <section aria-label="电脑操控设置" className="w-full max-w-[720px]">
       <SettingsPanelHeader
-        description="管理电脑操控所需的 macOS 系统权限和可观察的本机应用。具体点击、输入和拖拽仍会在执行前单独确认。"
+        description="管理跨平台电脑操控（macOS、Windows、Linux）的系统权限状态和可观察的本机应用。具体点击、输入和快捷键仍会在执行前单独确认。"
         title="电脑操控"
       />
 
@@ -150,7 +212,9 @@ export function ComputerUseSettingsPanel() {
               ? !computerUseApp?.server
                 ? "暂时无法读取 Computer Use 应用状态，请刷新后重试。"
                 : computerUseApp.server.isEnabled
-                  ? "Computer Use 已开启。电脑操控还需下方系统权限。"
+                  ? isMacOs
+                    ? "Computer Use 已开启。macOS 电脑操控还需下方系统权限。"
+                    : "Computer Use 已开启，可在下方核对当前系统的可访问性与截图状态。"
                   : "请开启 Computer Use 应用，才能使用电脑操控。"
               : "电脑操控需要先安装并开启内置 Computer Use 插件。"}
           </p>
@@ -217,12 +281,26 @@ export function ComputerUseSettingsPanel() {
             </Alert.Content>
           </Alert>
         ) : null}
+        {sharedPermissionStatus !== "loading" && permissions?.stateRootPrivacyOk === false ? (
+          <Alert className="mt-4" status="warning">
+            <Alert.Indicator />
+            <Alert.Content>
+              <Alert.Title>agent-desktop 状态目录权限不符合隐私要求</Alert.Title>
+              <Alert.Description>
+                {permissions.stateRootPrivacyMessage ??
+                  "请将状态目录收紧为仅当前用户可访问，再刷新权限状态。"}
+              </Alert.Description>
+            </Alert.Content>
+          </Alert>
+        ) : null}
         {sharedPermissionStatus !== "loading" && permissions?.supported === false ? (
           <Alert className="mt-4" status="warning">
             <Alert.Indicator />
             <Alert.Content>
-              <Alert.Title>当前系统不支持电脑操控</Alert.Title>
-              <Alert.Description>电脑操控目前仅支持 macOS。</Alert.Description>
+              <Alert.Title>当前系统暂不支持电脑操控</Alert.Title>
+              <Alert.Description>
+                电脑操控支持 macOS、Windows 和 Linux（x64 / ARM64）。
+              </Alert.Description>
             </Alert.Content>
           </Alert>
         ) : (
@@ -230,44 +308,32 @@ export function ComputerUseSettingsPanel() {
             <SettingsCatalogItem
               action={
                 <SystemPermissionAction
+                  isMacOs={isMacOs}
                   pendingPermissions={pendingPermissions}
                   permission={ComputerUsePermission.ACCESSIBILITY}
-                  status={
-                    sharedPermissionStatus ??
-                    (verifyingPermissions.has(ComputerUsePermission.ACCESSIBILITY)
-                      ? "verifying"
-                      : permissions?.accessibility
-                        ? "granted"
-                        : "denied")
-                  }
+                  status={accessibilityStatus}
                   onAuthorize={authorize}
                   onOpenSettings={openSettings}
                 />
               }
               icon={<UniversalAccess aria-hidden className="size-5 text-muted" />}
               name="辅助功能"
-              secondary="读取界面结构并执行点击、输入和键盘操作"
+              secondary={accessibilityHint ?? "读取应用可访问性树并执行点击、输入与语义操作"}
             />
             <SettingsCatalogItem
               action={
                 <SystemPermissionAction
+                  isMacOs={isMacOs}
                   pendingPermissions={pendingPermissions}
                   permission={ComputerUsePermission.SCREEN_RECORDING}
-                  status={
-                    sharedPermissionStatus ??
-                    (verifyingPermissions.has(ComputerUsePermission.SCREEN_RECORDING)
-                      ? "verifying"
-                      : permissions?.screenRecording
-                        ? "granted"
-                        : "denied")
-                  }
+                  status={screenRecordingStatus}
                   onAuthorize={authorize}
                   onOpenSettings={openSettings}
                 />
               }
               icon={<Display aria-hidden className="size-5 text-muted" />}
               name="屏幕与系统录制"
-              secondary="获取当前目标窗口的静态截图"
+              secondary={screenRecordingHint ?? "在需要视觉核对时获取目标窗口或屏幕截图"}
             />
           </ul>
         )}
@@ -299,10 +365,10 @@ export function ComputerUseSettingsPanel() {
                     <Button
                       isIconOnly
                       aria-label={`撤销 ${app.name} 的电脑操控授权`}
-                      isPending={revokingComputerUseApp === app.bundleId}
+                      isPending={revokingComputerUseApp === app.appId}
                       size="sm"
                       variant="ghost"
-                      onPress={() => revoke(app.bundleId)}
+                      onPress={() => revoke(app.appId)}
                     >
                       <TrashBin aria-hidden className="size-4 text-danger" />
                     </Button>
@@ -310,10 +376,14 @@ export function ComputerUseSettingsPanel() {
                   </Tooltip>
                 }
                 hasIconBackground={false}
-                icon={<AllowedApplicationIcon bundleId={app.bundleId} />}
-                key={app.bundleId}
+                icon={<AllowedApplicationIcon appId={app.appId} />}
+                key={app.appId}
                 name={app.name}
-                secondary={<span className="truncate">{app.bundleId}</span>}
+                secondary={
+                  <span className="truncate">
+                    {app.appId !== app.name ? app.appId : "永久允许观察"}
+                  </span>
+                }
               />
             ))}
           </ul>
@@ -328,15 +398,17 @@ export function ComputerUseSettingsPanel() {
 }
 
 function SystemPermissionAction({
+  isMacOs,
   pendingPermissions,
   permission,
   status,
   onAuthorize,
   onOpenSettings,
 }: {
+  isMacOs: boolean;
   pendingPermissions: ReadonlySet<ComputerUsePermission>;
   permission: ComputerUsePermission;
-  status: PermissionStatus;
+  status: PermissionRowStatus;
   onAuthorize: (permission: ComputerUsePermission) => void;
   onOpenSettings: (permission: ComputerUsePermission) => void;
 }) {
@@ -345,13 +417,15 @@ function SystemPermissionAction({
       <Chip color="default" role="status" size="sm" variant="soft">
         <span className="inline-flex items-center gap-1">
           <Spinner aria-hidden color="current" size="sm" />
-          {PERMISSION_STATUS_TEXT.loading}
+          读取中…
         </span>
       </Chip>
     );
   }
 
   const chipColor = PERMISSION_STATUS_COLOR[status];
+  const label = getPermissionStatusLabel(status, isMacOs);
+  const showMacOsAction = isMacOs && status !== "not_required";
 
   return (
     <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-2">
@@ -366,26 +440,28 @@ function SystemPermissionAction({
         }
         variant="soft"
       >
-        {PERMISSION_STATUS_TEXT[status]}
+        {label}
       </Chip>
-      <Button
-        isDisabled={status === "error"}
-        isPending={pendingPermissions.has(permission)}
-        size="sm"
-        variant="tertiary"
-        onPress={() =>
-          status === "granted" || status === "verifying"
-            ? onOpenSettings(permission)
-            : onAuthorize(permission)
-        }
-      >
-        {status === "verifying" ? "打开设置…" : status === "granted" ? "取消授权…" : "去授权"}
-      </Button>
+      {showMacOsAction ? (
+        <Button
+          isDisabled={status === "error"}
+          isPending={pendingPermissions.has(permission)}
+          size="sm"
+          variant="tertiary"
+          onPress={() =>
+            status === "granted" || status === "verifying"
+              ? onOpenSettings(permission)
+              : onAuthorize(permission)
+          }
+        >
+          {status === "verifying" ? "打开设置…" : status === "granted" ? "取消授权…" : "去授权"}
+        </Button>
+      ) : null}
     </div>
   );
 }
 
-function AllowedApplicationIcon({ bundleId }: { bundleId: string }) {
+function AllowedApplicationIcon({ appId }: { appId: string }) {
   const [hasError, setHasError] = useState(false);
   return hasError ? (
     <Display aria-hidden className="size-6 text-muted" />
@@ -394,7 +470,7 @@ function AllowedApplicationIcon({ bundleId }: { bundleId: string }) {
       alt=""
       aria-hidden
       className="size-10 shrink-0 object-contain"
-      src={getComputerUseAppIconUrl(bundleId)}
+      src={getComputerUseAppIconUrl(appId)}
       onError={() => setHasError(true)}
     />
   );

@@ -47,17 +47,17 @@ export function useAppSettings() {
   });
   const computerUseAppMutation = useMutation<void, Error, string, AppSettings | undefined>({
     mutationFn: revokeComputerUseAllowedApp,
-    onError: (_error, _bundleId, previous) => {
+    onError: (_error, _appId, previous) => {
       if (previous) queryClient.setQueryData(appSettingsQueryKeys.all, previous);
     },
-    onMutate: async (bundleId) => {
+    onMutate: async (appId) => {
       await queryClient.cancelQueries({ queryKey: appSettingsQueryKeys.all });
       const previous = queryClient.getQueryData<AppSettings>(appSettingsQueryKeys.all);
       if (previous) {
         queryClient.setQueryData<AppSettings>(appSettingsQueryKeys.all, {
           ...previous,
           computerUseAllowedApps: previous.computerUseAllowedApps.filter(
-            (app) => app.bundleId !== bundleId,
+            (app) => app.appId !== appId,
           ),
         });
       }

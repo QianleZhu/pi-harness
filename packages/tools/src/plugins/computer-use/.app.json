@@ -2,11 +2,11 @@
   "apps": {
     "computer-use": {
       "displayName": "Computer Use",
-      "description": "Target, read, and operate local Mac app interfaces through Computer Use.",
+      "description": "Target, inspect, and operate local desktop apps on macOS, Windows, and Linux via agent-desktop.",
       "mcpServer": {
         "type": "stdio",
-        "command": "pi-computer-use-helper",
-        "args": ["--mcp"]
+        "command": "pi-agent-desktop",
+        "args": ["mcp"]
       }
     }
   }

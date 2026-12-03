@@ -65,7 +65,7 @@ export async function registerAppSettingsRoutes(
   );
 
   server.delete<{ Params: ComputerUseAllowedAppParams }>(
-    "/api/settings/computer-use/allowed-apps/:bundleId",
+    "/api/settings/computer-use/allowed-apps/:appId",
     {
       schema: {
         params: ComputerUseAllowedAppParamsSchema,
@@ -76,7 +76,7 @@ export async function registerAppSettingsRoutes(
   );
 
   server.get<{ Params: ComputerUseAllowedAppParams }>(
-    "/api/settings/computer-use/allowed-apps/:bundleId/icon",
+    "/api/settings/computer-use/allowed-apps/:appId/icon",
     { schema: { params: ComputerUseAllowedAppParamsSchema } },
     controller.getComputerUseAppIcon,
   );

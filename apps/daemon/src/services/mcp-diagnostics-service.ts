@@ -2,11 +2,13 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isExcludedComputerUseTool } from "@pi-harness/computer-use";
 import { createToolFingerprint } from "@pi-harness/tools";
 import type { TestMcpConnectionDto } from "../dto/mcp-dto.js";
 import type { McpClientManager, McpConnectionContext } from "../mcp/client-manager.js";
 import type { McpCatalog, McpDiscovery } from "../mcp/discovery.js";
 import { McpError, McpErrorCode } from "../mcp/errors.js";
+import { isComputerUseMcpServer } from "../mcp/utils/computer-use-server.js";
 import { redactMcpText, redactMcpValue } from "../mcp/utils/credential-redaction.js";
 import type { McpDiagnosticsVo } from "../vo/mcp-vo.js";
 import type { McpServerService } from "./mcp-server-service.js";
@@ -62,6 +64,10 @@ export class McpDiagnosticsService {
       const { catalog, context, durationMs } = await this.inspect(serverId, input, signal);
       const redact = (text: string) => redactMcpText(text, context.credential);
       const redactValue = (value: unknown) => redactMcpValue(value, context.credential);
+      const isComputerUse = isComputerUseMcpServer(context.server);
+      const visibleTools = isComputerUse
+        ? catalog.tools.filter((tool) => !isExcludedComputerUseTool(tool.name))
+        : catalog.tools;
       const result: McpDiagnosticsVo = {
         serverId,
         configRevision: context.server.revision,
@@ -75,7 +81,7 @@ export class McpDiagnosticsService {
         capabilities: redactValue(catalog.capabilities),
         durationMs,
         discoveredAt: catalog.discoveredAt,
-        tools: catalog.tools.map((tool) => {
+        tools: visibleTools.map((tool) => {
           const definitionFingerprint = createToolFingerprint(tool);
           const setting = this.servers.getToolSetting(serverId, tool.name, definitionFingerprint);
           return {

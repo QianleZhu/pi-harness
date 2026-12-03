@@ -1,41 +1,27 @@
 export {
-  ComputerUseClient,
-  type ComputerUseClientOptions,
-  ComputerUseError,
-} from "./client.js";
+  type AgentDesktopLaunchConfig,
+  COMPUTER_USE_MCP_ARGS,
+  COMPUTER_USE_MCP_COMMAND,
+  getAgentDesktopPlatformSpec,
+  getHostComputerUsePlatform,
+  resolveAgentDesktopLaunch,
+} from "./binary.js";
 export {
-  COMPUTER_USE_HELPER_COMMAND,
-  resolveComputerUseHelperPath,
-} from "./helper-path.js";
-export { COMPUTER_USE_SYSTEM_PROMPT } from "./prompt.js";
-export {
-  type ComputerAction,
-  ComputerActionKind,
-  type ComputerActionResult,
-  ComputerActionResultSchema,
-  type ComputerApplication,
-  type ComputerObservation,
-  ComputerObservationSchema,
-  type ComputerRunningApplication,
-  type ComputerScreenshotFrame,
+  type ComputerUseAllowedApp,
   ComputerUsePermission,
+  type ComputerUsePermissionDetail,
+  ComputerUsePermissionState,
   type ComputerUsePermissions,
-  type ImageContent,
-  KeyModifier,
-  MouseButton,
-  type ObserveOptions,
-} from "./protocol.js";
+  ComputerUsePlatform,
+} from "./contract.js";
+export { COMPUTER_USE_SYSTEM_PROMPT } from "./prompts/system-prompt.js";
+export { queryAgentDesktopStatus, requestAgentDesktopPermissions } from "./status.js";
 export {
-  type ComputerScriptResult,
-  type ComputerUseRuntimeClient,
-  ComputerUseScriptRuntime,
-} from "./script-runtime.js";
-export {
-  ComputerExecParametersSchema,
-  type ComputerObservationDetails,
-  computerActPolicy,
-  computerObservePolicy,
-  createComputerActTool,
-  createComputerExecTool,
-  createComputerObserveTool,
-} from "./tools.js";
+  ComputerUseToolCategory,
+  classifyComputerUseTool,
+  EXCLUDED_COMPUTER_USE_TOOLS,
+  isExcludedComputerUseTool,
+  isProtectedComputerUseApp,
+  readComputerUseTargetApp,
+  validateComputerUseToolArgs,
+} from "./utils/tool-policy.js";

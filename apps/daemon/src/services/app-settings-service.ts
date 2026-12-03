@@ -121,13 +121,14 @@ export class AppSettingsService {
     return this.get();
   }
 
-  public revokeComputerUseApp(bundleId: string): void {
-    this.settings.revokeComputerUseApp(bundleId);
+  public revokeComputerUseApp(appId: string): void {
+    this.settings.revokeComputerUseApp(appId);
   }
 
-  public getComputerUseAppIcon(bundleId: string, signal: AbortSignal): Promise<Buffer | null> {
-    return this.settings.isComputerUseAppAllowed(bundleId)
-      ? readMacApplicationIconByBundleId(bundleId, signal)
+  public getComputerUseAppIcon(appId: string, signal: AbortSignal): Promise<Buffer | null> {
+    if (!this.settings.isComputerUseAppAllowed(appId)) return Promise.resolve(null);
+    return /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+$/.test(appId)
+      ? readMacApplicationIconByBundleId(appId, signal)
       : Promise.resolve(null);
   }
 }

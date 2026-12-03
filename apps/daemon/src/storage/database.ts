@@ -86,7 +86,7 @@ export interface ProviderSettingRepository {
 }
 
 export interface ComputerUseAllowedApp {
-  bundleId: string;
+  appId: string;
   name: string;
 }
 
@@ -103,9 +103,9 @@ export interface AppSettingRepository {
   getOutputDetail(): OutputDetailValue;
   getReasoningSummary(): ReasoningSummaryValue;
   getComputerUseAllowedApps(): ComputerUseAllowedApp[];
-  isComputerUseAppAllowed(bundleId: string): boolean;
+  isComputerUseAppAllowed(appId: string): boolean;
   grantComputerUseApp(app: ComputerUseAllowedApp, updatedAt: number): void;
-  revokeComputerUseApp(bundleId: string): boolean;
+  revokeComputerUseApp(appId: string): boolean;
   setApprovalPolicy(approvalPolicy: ApprovalPolicyValue, updatedAt: number): void;
   setBusySubmitBehavior(behavior: BusySubmitBehaviorValue, updatedAt: number): void;
   setSubAgentEnabled(enabled: boolean, updatedAt: number): void;
@@ -768,16 +768,16 @@ class SqliteAppSettingRepository implements AppSettingRepository {
         )
         .all(`${COMPUTER_USE_ALLOWED_APP_PREFIX}%`) as DatabaseRow[]
     ).map((row) => ({
-      bundleId: readRequiredString(row, "key").slice(COMPUTER_USE_ALLOWED_APP_PREFIX.length),
+      appId: readRequiredString(row, "key").slice(COMPUTER_USE_ALLOWED_APP_PREFIX.length),
       name: readRequiredString(row, "value"),
     }));
   }
 
-  public isComputerUseAppAllowed(bundleId: string): boolean {
+  public isComputerUseAppAllowed(appId: string): boolean {
     return (
       this.database
         .prepare("SELECT 1 FROM app_settings WHERE key = ?")
-        .get(`${COMPUTER_USE_ALLOWED_APP_PREFIX}${bundleId}`) !== undefined
+        .get(`${COMPUTER_USE_ALLOWED_APP_PREFIX}${appId}`) !== undefined
     );
   }
 
@@ -787,14 +787,14 @@ class SqliteAppSettingRepository implements AppSettingRepository {
         `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       )
-      .run(`${COMPUTER_USE_ALLOWED_APP_PREFIX}${app.bundleId}`, app.name, updatedAt);
+      .run(`${COMPUTER_USE_ALLOWED_APP_PREFIX}${app.appId}`, app.name, updatedAt);
   }
 
-  public revokeComputerUseApp(bundleId: string): boolean {
+  public revokeComputerUseApp(appId: string): boolean {
     return (
       this.database
         .prepare("DELETE FROM app_settings WHERE key = ?")
-        .run(`${COMPUTER_USE_ALLOWED_APP_PREFIX}${bundleId}`).changes > 0
+        .run(`${COMPUTER_USE_ALLOWED_APP_PREFIX}${appId}`).changes > 0
     );
   }
 

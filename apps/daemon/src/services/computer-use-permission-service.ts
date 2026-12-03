@@ -1,44 +1,44 @@
 import {
-  ComputerUseClient,
   ComputerUsePermission,
   type ComputerUsePermissions,
-  resolveComputerUseHelperPath,
+  queryAgentDesktopStatus,
+  requestAgentDesktopPermissions,
 } from "@pi-harness/computer-use";
 import type { FileOpenService } from "./file-open-service.js";
 
 export class ComputerUsePermissionService {
-  private readonly clients = new Map<ComputerUsePermission, ComputerUseClient>();
+  private readonly controllers = new Map<ComputerUsePermission, AbortController>();
 
   public constructor(private readonly fileOpen: FileOpenService) {}
 
-  public async getPermissions(signal?: AbortSignal): Promise<ComputerUsePermissions> {
-    // macOS may retain a process's earlier TCC result after its permission changes.
-    const client = new ComputerUseClient({ helperPath: resolveComputerUseHelperPath() });
-    try {
-      return await client.getPermissions(signal);
-    } finally {
-      client.close();
-    }
+  public getPermissions(signal?: AbortSignal): Promise<ComputerUsePermissions> {
+    return queryAgentDesktopStatus(signal);
   }
 
-  public requestPermission(
+  public async requestPermission(
     permission: ComputerUsePermission,
     signal?: AbortSignal,
   ): Promise<ComputerUsePermissions> {
-    this.clients.get(permission)?.close();
-    const client = new ComputerUseClient({
-      helperPath: resolveComputerUseHelperPath(),
-      timeoutMs: 5 * 60 * 1_000,
-    });
-    this.clients.set(permission, client);
-    return client.requestPermission(permission, signal);
+    this.controllers.get(permission)?.abort();
+    const controller = new AbortController();
+    this.controllers.set(permission, controller);
+    const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    try {
+      return await requestAgentDesktopPermissions({ signal: requestSignal });
+    } finally {
+      if (this.controllers.get(permission) === controller) {
+        this.controllers.delete(permission);
+      }
+    }
   }
 
   public async openPermissionSettings(
     permission: ComputerUsePermission,
     signal: AbortSignal,
   ): Promise<void> {
-    if (process.platform !== "darwin") throw new Error("电脑操控权限设置仅支持 macOS");
+    if (process.platform !== "darwin") {
+      throw new Error("当前系统不需要在系统设置中单独开启电脑操控权限");
+    }
     const settingsUrl =
       permission === ComputerUsePermission.ACCESSIBILITY
         ? "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -47,7 +47,7 @@ export class ComputerUsePermissionService {
   }
 
   public close(): void {
-    for (const client of this.clients.values()) client.close();
-    this.clients.clear();
+    for (const controller of this.controllers.values()) controller.abort();
+    this.controllers.clear();
   }
 }

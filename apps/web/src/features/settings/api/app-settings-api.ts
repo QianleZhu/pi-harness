@@ -4,6 +4,11 @@ import {
 } from "@pi-harness/agent-runtime/model-response-preferences";
 import { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
 import { BusySubmitBehavior } from "@pi-harness/agent-runtime/user-input";
+import {
+  ComputerUsePermission,
+  ComputerUsePermissionState,
+  ComputerUsePlatform,
+} from "@pi-harness/computer-use/contract";
 import { ApprovalPolicy } from "@pi-harness/policy/approval-policy";
 import { SandboxProfile } from "@pi-harness/policy/sandbox-profile";
 import { type Static, Type } from "typebox";
@@ -62,18 +67,36 @@ const SandboxProfileSchema = Type.Union([
   Type.Literal(SandboxProfile.WORKSPACE_WRITE),
 ]);
 
-export const ComputerUsePermission = {
-  ACCESSIBILITY: "accessibility",
-  SCREEN_RECORDING: "screen_recording",
-} as const;
+export { ComputerUsePermission, ComputerUsePermissionState, ComputerUsePlatform };
 
-export type ComputerUsePermission =
-  (typeof ComputerUsePermission)[keyof typeof ComputerUsePermission];
+const ComputerUsePermissionStateSchema = Type.Union([
+  Type.Literal(ComputerUsePermissionState.GRANTED),
+  Type.Literal(ComputerUsePermissionState.DENIED),
+  Type.Literal(ComputerUsePermissionState.NOT_REQUIRED),
+  Type.Literal(ComputerUsePermissionState.UNKNOWN),
+]);
+
+const ComputerUsePermissionDetailSchema = Type.Object({
+  message: Type.Optional(Type.String({ maxLength: 2_000 })),
+  state: ComputerUsePermissionStateSchema,
+  suggestion: Type.Optional(Type.String({ maxLength: 2_000 })),
+});
 
 const ComputerUsePermissionsSchema = Type.Object({
-  accessibility: Type.Boolean(),
-  screenRecording: Type.Boolean(),
+  accessibility: ComputerUsePermissionDetailSchema,
+  automation: ComputerUsePermissionDetailSchema,
+  platform: Type.Union([
+    Type.Literal(ComputerUsePlatform.MACOS),
+    Type.Literal(ComputerUsePlatform.WINDOWS),
+    Type.Literal(ComputerUsePlatform.LINUX),
+    Type.Literal(ComputerUsePlatform.UNSUPPORTED),
+  ]),
+  screenRecording: ComputerUsePermissionDetailSchema,
+  stateRootPrivacyMessage: Type.Optional(Type.String({ maxLength: 2_000 })),
+  stateRootPrivacyOk: Type.Boolean(),
   supported: Type.Boolean(),
+  supportedSurfaces: Type.Array(Type.String({ maxLength: 100 }), { maxItems: 100 }),
+  version: Type.Union([Type.String({ maxLength: 100 }), Type.Null()]),
 });
 
 const AppSettingsSchema = Type.Object({
@@ -84,7 +107,7 @@ const AppSettingsSchema = Type.Object({
   ]),
   computerUseAllowedApps: Type.Array(
     Type.Object({
-      bundleId: Type.String({ maxLength: 500, minLength: 3 }),
+      appId: Type.String({ maxLength: 200, minLength: 1 }),
       name: Type.String({ maxLength: 200, minLength: 1 }),
     }),
     { maxItems: 1_000 },
@@ -158,14 +181,14 @@ export async function selectDefaultFileOpenApplication(): Promise<AppSettings | 
   return response.status === 204 ? null : readAppSettings(response);
 }
 
-export async function revokeComputerUseAllowedApp(bundleId: string): Promise<void> {
-  await apiRequest(`/api/settings/computer-use/allowed-apps/${encodeURIComponent(bundleId)}`, {
+export async function revokeComputerUseAllowedApp(appId: string): Promise<void> {
+  await apiRequest(`/api/settings/computer-use/allowed-apps/${encodeURIComponent(appId)}`, {
     method: "DELETE",
   });
 }
 
-export function getComputerUseAppIconUrl(bundleId: string): string {
-  return `/api/settings/computer-use/allowed-apps/${encodeURIComponent(bundleId)}/icon`;
+export function getComputerUseAppIconUrl(appId: string): string {
+  return `/api/settings/computer-use/allowed-apps/${encodeURIComponent(appId)}/icon`;
 }
 
 async function readComputerUsePermissions(response: Response): Promise<ComputerUsePermissions> {

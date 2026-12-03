@@ -19,7 +19,7 @@
 | MCP Host | daemon 管理服务器、凭据、信任、能力目录和 Client；调用接入现有执行链 | [MCP 模块](../apps/daemon/src/mcp)、[McpToolService](../apps/daemon/src/services/mcp-tool-service.ts) |
 | MCP 工具发现 | tool_search 做精确名称优先、应用层预分词与内存 FTS5 `unicode61` 多列加权 BM25 检索并自动加载匹配定义；默认 8 个、最多 10 个；搜索不授予执行权限 | [工具搜索](../packages/tools/src/tools/tool-search.ts)、[searchToolRegistrations](../packages/tools/src/utils/tool-search.ts)、[fts-search](../packages/tools/src/utils/fts-search.ts) |
 | Long-term Memory | global/workspace scope、Dreaming 跨项目候选与全局整理、版本快照、编辑/删除、独立用户个性及应用层预分词 + FTS5 `unicode61` BM25 召回 | [MemoryService](../packages/memory/src/memory-service.ts)、[SQLite adapter](../apps/daemon/src/storage/memory-repository.ts) |
-| Computer Use | macOS 原生 helper、受限脚本、窗口截图、Accessibility Tree 和输入，通过内置 MCP App/权限链接入 | [Computer Use](../packages/computer-use/README.md)、[系统权限服务](../apps/daemon/src/services/computer-use-permission-service.ts) |
+| Computer Use | 基于 `agent-desktop` 的跨平台桌面观察与操控（macOS / Windows / Linux），通过内置 MCP App、同步 Skill 与权限链接入 | [Computer Use](../packages/computer-use/README.md)、[系统权限服务](../apps/daemon/src/services/computer-use-permission-service.ts) |
 | 任务看板与 Sub Agent | 顶层任务关联 Run；成功完成进入待确认，由用户确认完成，失败/中止进入等待；父子执行树、委派/等待/消息/停止、独立轨迹与重启中断恢复 | [BoardTaskService](../apps/daemon/src/services/board-task-service.ts)、[SubAgentTree](../packages/agent-runtime/src/sub-agent-tree.ts) |
 | 桌面端 | Tauri 管理动态端口与 Node sidecar；daemon 托管 Web；GitHub 登录使用 Device Flow | [Tauri 入口](../apps/desktop/src-tauri/src/main.rs)、[AuthService](../apps/daemon/src/services/auth-service.ts) |
 
@@ -35,7 +35,7 @@ Memory 关键词检索、MCP 工具关键词检索和 Session 搜索分别服务
 
 Web 登录需要有效的 GitHub OAuth App Client ID 和 Client Secret，回调地址为 `http://127.0.0.1:4310/api/auth/github/callback`；模型对话还需要在应用中配置可用的模型 Provider 凭据。根目录已有有效的 `.env.enc` 和 `.env.key` 时，可在 `.env` 不存在的前提下用 `pnpm env:decrypt` 恢复；否则按上方配置项自行填写，不能直接复制含空 OAuth 值的示例。不要分享密钥或明文配置。
 
-原生 Windows 的沙箱需要一次管理员安装，命令和使用限制见 [Sandbox 说明](../packages/sandbox/README.md#原生-windows)。Computer Use 当前仅支持 macOS。网络搜索需要另行启动本机 SearXNG；它不是启动 Web 和 daemon 的前提。
+原生 Windows 的沙箱需要一次管理员安装，命令和使用限制见 [Sandbox 说明](../packages/sandbox/README.md#原生-windows)。Computer Use 通过内置 `agent-desktop` 支持 macOS、Windows 和 Linux。网络搜索需要另行启动本机 SearXNG；它不是启动 Web 和 daemon 的前提。
 
 ### Windows 上使用 WSL 2 运行沙箱
 

@@ -2,7 +2,7 @@ id: computer-use
 displayName: Computer Use
 logo: logo.png
 apiUrl: https://localhost.invalid
-description: Target, read, and operate local Mac apps through screenshots and Accessibility.
+description: Target, read, and operate local desktop apps on macOS, Windows, and Linux through Accessibility trees and screenshots.
 category: productivity
 type: none
 gateway:

@@ -6,7 +6,7 @@
 
 每次隔离命令和每个隔离 stdio MCP Client 拥有独立 worker、网络代理、HOME 和临时目录。文件读写规则由 SRT 执行：workspace、运行程序目录与明确加载的资源可读，`workspace_write` 下的 workspace 可写，`read_only` 只允许临时目录写入，daemon 私有目录保持受保护。真实用户 HOME 和 workspace 同级目录被加入拒绝读取规则，只有明确允许的 workspace、程序及资源路径可以例外读取。
 
-隔离的 stdio MCP 通过 worker 转发 JSON-RPC 管道。完全访问和原生 Windows 直接在宿主机启动普通 stdio MCP。内置 Computer Use MCP 的原生 helper 在所有模式下都由宿主机启动，依赖 macOS 系统权限和工具授权。`computer_exec` 的受限 JavaScript 子进程在非完全访问模式下使用单独的 SRT 只读且禁止联网配置。
+隔离的 stdio MCP 通过 worker 转发 JSON-RPC 管道。完全访问和原生 Windows 直接在宿主机启动普通 stdio MCP。内置 Computer Use MCP（`agent-desktop mcp`）在所有模式下都以固定身份校验的宿主机权限启动，依赖操作系统权限、Host 参数校验（禁止操控 PI Harness、终端应用和任意宿主机文件写出）和工具审批。
 
 HTTP、SSE 和 OAuth 没有本机子进程，保留 URL、DNS 固定、私网访问选项、重定向、凭据目标和流量上限校验；HTTP、SSE 在完全访问下忽略沙箱域名规则，OAuth 仍使用该规则。远端服务器自身的文件系统和副作用不属于本机沙箱，工具调用仍由 MCP 连接信任及当前审批策略约束。
 

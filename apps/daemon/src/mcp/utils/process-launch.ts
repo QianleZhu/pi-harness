@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { resolveComputerUseHelperPath } from "@pi-harness/computer-use";
+import { type AgentDesktopLaunchConfig, resolveAgentDesktopLaunch } from "@pi-harness/computer-use";
 import { McpAuthMode, McpTransport } from "../../schemas/mcp.js";
 import type { McpConnectionContext } from "../client-manager.js";
 import { McpError, McpErrorCode } from "../errors.js";
@@ -58,39 +58,43 @@ export async function prepareMcpProcessLaunch(
   const isPlaywrightPlugin =
     context.server.name === PLAYWRIGHT_MCP_SERVER_NAME && config.command === PLAYWRIGHT_MCP_COMMAND;
   let playwright: ReturnType<typeof resolvePlaywrightMcp> | undefined;
+  let agentDesktop: AgentDesktopLaunchConfig | undefined;
   try {
     cwd = await realpath(context.workspaceRoot);
     if (cwd !== resolve(context.workspaceRoot)) throw new Error("workspace identity changed");
     if (!(await stat(cwd)).isDirectory()) throw new Error("invalid workspace");
-    // 使用 daemon 自身的 Node，兼容独立部署和 Tauri 随附的 Node。
+    // 使用 daemon 自身的 Node 或内置 agent-desktop 原生二进制，兼容独立部署和 Tauri 打包。
     if (isPlaywrightPlugin) playwright = resolvePlaywrightMcp();
-    const candidates = playwright
-      ? [process.execPath]
-      : hasHostAccess
-        ? [resolveComputerUseHelperPath(), join(dirname(process.execPath), config.command)]
+    if (hasHostAccess) {
+      agentDesktop = await resolveAgentDesktopLaunch();
+      command = agentDesktop.command;
+    } else {
+      const candidates = playwright
+        ? [process.execPath]
         : isAbsolute(config.command)
           ? [config.command]
-          : config.command.includes("/")
+          : config.command.includes("/") || config.command.includes("\\")
             ? []
             : MCP_EXECUTABLE_DIRECTORIES.map((path) => join(path, config.command));
-    for (const candidate of candidates) {
-      try {
-        const resolved = await realpath(candidate);
-        await access(resolved, constants.X_OK);
-        if ((await stat(resolved)).isFile()) {
-          command = resolved;
-          break;
-        }
-      } catch (error: unknown) {
-        // 搜索路径中的缺失或不可执行项可跳过，其余配置在下方统一失败。
-        if (
-          !(
-            error instanceof Error &&
-            "code" in error &&
-            ["ENOENT", "EACCES", "ENOTDIR"].includes(String(error.code))
+      for (const candidate of candidates) {
+        try {
+          const resolved = await realpath(candidate);
+          await access(resolved, constants.X_OK);
+          if ((await stat(resolved)).isFile()) {
+            command = resolved;
+            break;
+          }
+        } catch (error: unknown) {
+          // 搜索路径中的缺失或不可执行项可跳过，其余配置在下方统一失败。
+          if (
+            !(
+              error instanceof Error &&
+              "code" in error &&
+              ["ENOENT", "EACCES", "ENOTDIR"].includes(String(error.code))
+            )
           )
-        )
-          throw error;
+            throw error;
+        }
       }
     }
   } catch {
@@ -104,11 +108,15 @@ export async function prepareMcpProcessLaunch(
     command,
     args: playwright ? [playwright.cli, ...config.args] : [...config.args],
     cwd,
-    readPaths: [command, ...(playwright?.readPaths ?? [])],
-    environment: {
-      PATH: MCP_EXECUTABLE_DIRECTORIES.join(delimiter),
-      LANG: "en_US.UTF-8",
-    },
+    readPaths: agentDesktop
+      ? [...agentDesktop.readPaths]
+      : [command, ...(playwright?.readPaths ?? [])],
+    environment: agentDesktop
+      ? agentDesktop.environment
+      : {
+          PATH: MCP_EXECUTABLE_DIRECTORIES.join(delimiter),
+          LANG: "en_US.UTF-8",
+        },
     hasHostAccess,
     credentials:
       credential?.material.mode === McpAuthMode.STATIC ? credential.material.environment : {},

@@ -6,7 +6,7 @@ Tauri 保持薄壳，负责窗口、动态端口、用户主目录、外部授�
 
 - 当前正式目标是 macOS App 与 DMG，最低系统版本为 macOS 14；Apple Silicon 与 Intel 分别在匹配架构的构建机上生成。
 - 构建机需要 Node.js 24 或更高版本、pnpm 10、Rust/Cargo 与 macOS 编译/签名工具链。脚本复制当前 Node 可执行文件，要求其架构与 `rustc --print host-tuple` 一致，不下载固定版本 Node。
-- 安装包包含 Web `dist`、daemon 源码与生产依赖、Node sidecar、Computer Use helper，以及其签名 App 和 Swift overlay。目标机器不需要 Node、pnpm 或 Rust。
+- 安装包包含 Web `dist`、daemon 源码与生产依赖（含已裁剪为当前目标平台架构的 `agent-desktop` 原生二进制与平台 helper）和 Node sidecar。目标机器不需要 Node、pnpm 或 Rust。
 - daemon 通过内置 Node 的 `--import tsx --env-file=desktop-oauth.env src/bootstrap.ts` 启动，当前桌面打包不依赖 daemon 的 `dist`。
 - 用户数据、Provider 凭据和仓库根 `.env` 不随包部署。仅从发布环境或根 `.env` 提取应用 GitHub OAuth Client ID，写入包内 `desktop-oauth.env`。
 
@@ -39,8 +39,8 @@ pnpm release:desktop
 
 1. 使用 `pnpm deploy --prod --legacy` 和 hoisted linker 准备 daemon 部署目录。
 2. 生成只含 GitHub Client ID 的 `desktop-oauth.env`。
-3. 构建 Rust helper，生成 Computer Use App 与 Swift overlay，按正式身份签名。
-4. 复制 Node/helper 到 Tauri 架构 sidecar 目录，校验源码、依赖、静态页面与二进制输入存在。
+3. 裁剪 `node_modules/agent-desktop/bin` 仅保留当前目标平台与架构的原生二进制及 helper；macOS 正式签名时对其执行 Developer ID + Hardened Runtime 签名。
+4. 复制 Node 到 Tauri 架构 sidecar 目录，校验源码、依赖、静态页面与 `agent-desktop` 二进制输入存在。
 
 正式脚本随后检查 App 深层签名、Gatekeeper、App 公证票据和 DMG 完整性。
 

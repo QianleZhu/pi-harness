@@ -1,3 +1,4 @@
+import { ComputerUsePermissionState, ComputerUsePlatform } from "@pi-harness/computer-use";
 import { type Static, Type } from "typebox";
 import {
   ApprovalPolicyDtoSchema,
@@ -20,14 +21,38 @@ export const FileOpenApplicationVoSchema = Type.Object({
 });
 
 export const ComputerUseAllowedAppVoSchema = Type.Object({
-  bundleId: Type.String({ maxLength: 500, minLength: 3 }),
+  appId: Type.String({ maxLength: 200, minLength: 1 }),
   name: Type.String({ maxLength: 200, minLength: 1 }),
 });
 
+const ComputerUsePermissionStateVoSchema = Type.Union([
+  Type.Literal(ComputerUsePermissionState.GRANTED),
+  Type.Literal(ComputerUsePermissionState.DENIED),
+  Type.Literal(ComputerUsePermissionState.NOT_REQUIRED),
+  Type.Literal(ComputerUsePermissionState.UNKNOWN),
+]);
+
+const ComputerUsePermissionDetailVoSchema = Type.Object({
+  message: Type.Optional(Type.String({ maxLength: 2_000 })),
+  state: ComputerUsePermissionStateVoSchema,
+  suggestion: Type.Optional(Type.String({ maxLength: 2_000 })),
+});
+
 export const ComputerUsePermissionsVoSchema = Type.Object({
-  accessibility: Type.Boolean(),
-  screenRecording: Type.Boolean(),
+  accessibility: ComputerUsePermissionDetailVoSchema,
+  automation: ComputerUsePermissionDetailVoSchema,
+  platform: Type.Union([
+    Type.Literal(ComputerUsePlatform.MACOS),
+    Type.Literal(ComputerUsePlatform.WINDOWS),
+    Type.Literal(ComputerUsePlatform.LINUX),
+    Type.Literal(ComputerUsePlatform.UNSUPPORTED),
+  ]),
+  screenRecording: ComputerUsePermissionDetailVoSchema,
+  stateRootPrivacyMessage: Type.Optional(Type.String({ maxLength: 2_000 })),
+  stateRootPrivacyOk: Type.Boolean(),
   supported: Type.Boolean(),
+  supportedSurfaces: Type.Array(Type.String({ maxLength: 100 }), { maxItems: 100 }),
+  version: Type.Union([Type.String({ maxLength: 100 }), Type.Null()]),
 });
 
 export const AppSettingsVoSchema = Type.Object({

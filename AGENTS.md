@@ -16,7 +16,7 @@ PI Harness 是一个本地优先的 Agent Harness：通过浏览器提供 Codex 
 - 不直接使用 `pi-coding-agent`，不引入 Commander、TUI 或 Electron；桌面端仅允许 Tauri 作为现有 Web 与 daemon 的薄壳。
 - Agent Loop 使用 `@earendil-works/pi-agent-core` 的 `Agent`，模型与 Provider 使用 `@earendil-works/pi-ai`。
 - 不将 Pi 原始事件直接暴露给 Web；必须转换为项目自己的 `HarnessEvent` 协议。
-- 当前已有 Sub Agent 执行树、任务看板、MCP Host、插件市场、长期记忆、macOS Computer Use 和 Tauri 薄壳；云端业务服务、完整 IDE 与交互式内嵌终端仍不属于当前范围。命令监管卡片不等于交互式终端。
+- 当前已有 Sub Agent 执行树、任务看板、MCP Host、插件市场、长期记忆、跨平台 Computer Use（基于 `agent-desktop`）和 Tauri 薄壳；云端业务服务、完整 IDE 与交互式内嵌终端仍不属于当前范围。命令监管卡片不等于交互式终端。
 - PI Harness 作为 MCP Host，Client 运行在 daemon，外部 MCP 工具继续经过现有 Policy、审批与工具执行链；当前不提供对外 MCP Server。
 
 ## 技术栈
@@ -100,7 +100,7 @@ packages/
 ├── tools/                  # 文件/网络/命令监管、Planner/Todos、Context/子代理工具、Skill 与插件
 ├── policy/                 # 路径保护、命令策略、审批和沙箱配置
 ├── sandbox/                # SRT 进程与网络隔离、独立 worker
-├── computer-use/           # macOS 原生 MCP helper、系统观察/输入与 JavaScript 执行器
+├── computer-use/           # 跨平台 agent-desktop MCP 启动解析、权限状态、策略分类与浏览器安全 contract
 └── evals/                  # Context Pipeline 与 JSONL 恢复评估入口
 
 hero-ui-pro/                # 本地 @agile-avocation/ui-pro workspace 兼容组件包
@@ -116,7 +116,7 @@ hero-ui-pro/                # 本地 @agile-avocation/ui-pro workspace 兼容组
 - Sub Agent 属于根 Run 的执行树，独立消息与工具上下文由 `SubAgentTree` 管理，不创建独立 Session。子事件保留根 `sessionId` / `runId`，以 `executionId` / `parentExecutionId` 区分并继承工具执行与审批边界。
 - `memory` 不依赖 `agent-runtime`、HTTP 或 SQLite；用户画像只由已确认个人记忆派生，不建立第二事实源；daemon 实现其持久化端口，Web 只导入浏览器安全的 `@pi-harness/memory/contract`。
 - `tools` 不直接操作 Web、SSE 或数据库事务；工具进度通过回调或领域事件上报。
-- `sandbox` 负责 SRT 隔离和网络边界，`policy` 负责授权决策；`computer-use` 的固定原生 helper 通过 macOS 系统权限访问目标应用，daemon 负责 MCP 与审批装配。
+- `sandbox` 负责 SRT 隔离和网络边界，`policy` 负责授权决策；`computer-use` 解析内置跨平台 `agent-desktop` 原生二进制与系统权限状态，daemon 负责 MCP、宿主访问校验与审批装配，Web 只导入浏览器安全的 `@pi-harness/computer-use/contract`。
 - `evals` 是评估消费者，不参与 daemon 正常运行；Web 的 Trace 是 `HarnessEvent` 派生视图，不建立第二份执行事实源。
 - `apps/daemon/src/storage` 只负责当前 daemon 的持久化，不包含 OAuth 流程、Agent 调度、权限判断或 UI 逻辑；出现第二个真实消费者前不提前拆成 workspace package。
 - `policy` 是所有副作用操作的统一入口。审批不能散落在 route 或具体页面中。
@@ -218,7 +218,7 @@ export const sessionQueryKeys = {
 - 普通工作区文件工具的路径在审批前和实际执行前都要进行规范化与 workspace 边界检查，使用真实路径检查符号链接，拒绝 workspace 外部路径与 daemon 凭据目录。
 - Skill 工具按 Registry 解析的系统、项目或全局 Skill 根目录检查资源边界，不接受任意外部路径；专用 `skill_creator` 的全局写入只允许 daemon Skill 根目录。不得借 Skill 读取或写入绕过普通文件工具的路径保护。
 - 默认 `request_approval` 策略下，工作区文件写入、Shell 命令和未分类 MCP 工具需要用户审批；`auto_approve` 自动批准工作区文件写入，Shell 和未分类 MCP 工具交独立审批模型复核，不确定、失败或超时仍请求人工批准；`full_access` 自动批准这些工具。
-- 内置文件工具始终执行 workspace 真实路径与受保护目录检查。普通审批模式下 Shell 在所有受支持的平台使用 SRT，普通 stdio MCP 在 macOS 和 Linux 使用 SRT，在原生 Windows 以 daemon 的宿主账户运行。`full_access` 下 Shell 与 stdio MCP 直接以宿主机权限运行，Shell 仍固定 cwd、环境变量白名单、超时、输出限制和中止信号。MCP 连接信任、账号鉴权与 macOS 系统权限独立于工具审批。Computer Use 原生 helper 的宿主访问仅允许固定内置身份。只读、目录列举和文本搜索可以自动执行。
+- 内置文件工具始终执行 workspace 真实路径与受保护目录检查。普通审批模式下 Shell 在所有受支持的平台使用 SRT，普通 stdio MCP 在 macOS 和 Linux 使用 SRT，在原生 Windows 以 daemon 的宿主账户运行。`full_access` 下 Shell 与 stdio MCP 直接以宿主机权限运行，Shell 仍固定 cwd、环境变量白名单、超时、输出限制和中止信号。MCP 连接信任、账号鉴权与系统权限独立于工具审批。Computer Use 内置 `agent-desktop` MCP 的宿主访问仅允许固定内置身份，且在 daemon 校验禁止控制 PI Harness、终端应用与任意宿主机文件写出。只读、目录列举和文本搜索可以自动执行。
 - 审批请求必须包含工具名、规范化后的目标、参数摘要、风险说明、session ID 和 run ID。
 - 审批等待必须支持拒绝、超时、Agent abort 和 daemon 关闭。
 - `run_command` 必须设置 cwd、总生存超时、输出上限并传递 `AbortSignal`；短暂等待后仍运行时返回受监管的 `processId`，通过 `wait_command` / `stop_command` 或命令 API 查询和停止。Run 中止和 daemon 关闭必须回收命令进程，不能创建无法追踪的后台进程。

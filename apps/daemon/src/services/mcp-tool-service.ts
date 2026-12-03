@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import type {
   ExternalToolPreparationFailure,
@@ -6,19 +5,14 @@ import type {
 } from "@pi-harness/agent-runtime";
 import {
   COMPUTER_USE_SYSTEM_PROMPT,
-  type ComputerActionResult,
-  ComputerActionResultSchema,
-  ComputerExecParametersSchema,
-  type ComputerObservation,
-  ComputerObservationSchema,
-  type ComputerUseRuntimeClient,
-  ComputerUseScriptRuntime,
-  createComputerExecTool,
+  ComputerUseToolCategory,
+  classifyComputerUseTool,
+  isExcludedComputerUseTool,
+  readComputerUseTargetApp,
+  validateComputerUseToolArgs,
 } from "@pi-harness/computer-use";
-import { ApprovalPolicy, ToolPermission, type ToolPolicy } from "@pi-harness/policy";
+import { ToolPermission, type ToolPolicy } from "@pi-harness/policy";
 import { createToolFingerprint, type ToolRegistration } from "@pi-harness/tools";
-import type { TSchema } from "typebox";
-import { Value } from "typebox/value";
 import type { McpClientManager } from "../mcp/client-manager.js";
 import { McpError, McpErrorCode } from "../mcp/errors.js";
 import { describeMcpTool } from "../mcp/prompts/tool-description.js";
@@ -31,88 +25,15 @@ import { compileMcpToolSchema, normalizeMcpToolSchema } from "../mcp/utils/tool-
 import type { AppSettingRepository, SessionRepository } from "../storage/database.js";
 import type { McpServerService } from "./mcp-server-service.js";
 
-const COMPUTER_USE_BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+$/;
-
-function parseComputerUseMcpJson(result: CallToolResult): unknown {
+function readComputerUseErrorMessage(
+  result: CallToolResult,
+  credential: Parameters<typeof redactMcpText>[1],
+): string {
   const text = result.content?.find((block) => block.type === "text")?.text;
-  if (result.isError) throw new Error(text || "Computer Use MCP 执行失败");
-  if (text === undefined) throw new Error("Computer Use MCP 未返回 JSON 结果");
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new Error("Computer Use MCP 返回了无效 JSON");
+  if (text === undefined || text.trim().length === 0) {
+    return "Computer Use MCP 执行失败";
   }
-}
-
-function decodeComputerObservation(result: CallToolResult): ComputerObservation {
-  const value = parseComputerUseMcpJson(result);
-  const screenshot = result.content?.find((block) => block.type === "image");
-  const candidate =
-    screenshot !== undefined && typeof value === "object" && value !== null && !Array.isArray(value)
-      ? {
-          ...value,
-          screenshot: { data: screenshot.data, mimeType: screenshot.mimeType, type: "image" },
-        }
-      : value;
-  if (!Value.Check(ComputerObservationSchema, candidate))
-    throw new Error("Computer Use MCP 返回了无效观察结果");
-  return Value.Decode(ComputerObservationSchema, candidate);
-}
-
-function decodeComputerActionResult(result: CallToolResult): ComputerActionResult {
-  const value = parseComputerUseMcpJson(result);
-  if (!Value.Check(ComputerActionResultSchema, value))
-    throw new Error("Computer Use MCP 返回了无效动作结果");
-  return Value.Decode(ComputerActionResultSchema, value);
-}
-
-function normalizeComputerUseToolArguments(toolName: string, args: unknown): unknown {
-  if (
-    toolName !== "computer_act" ||
-    typeof args !== "object" ||
-    args === null ||
-    !("action" in args) ||
-    typeof args.action !== "string"
-  )
-    return args;
-  try {
-    return { ...args, action: JSON.parse(args.action) as unknown };
-  } catch {
-    return args;
-  }
-}
-
-function createComputerUseModelParameters(toolName: string, parameters: TSchema): TSchema {
-  if (toolName !== "computer_act") return parameters;
-  const properties = (parameters as unknown as Record<string, unknown>).properties;
-  if (typeof properties !== "object" || properties === null || !("action" in properties))
-    return parameters;
-  const propertySchemas = properties as Record<string, unknown>;
-  return {
-    ...structuredClone(parameters),
-    properties: {
-      ...structuredClone(propertySchemas),
-      action: {
-        anyOf: [
-          structuredClone(propertySchemas.action),
-          {
-            description: "兼容部分模型输出：ComputerAction 对象的 JSON 字符串",
-            maxLength: 20_000,
-            minLength: 2,
-            type: "string",
-          },
-        ],
-      },
-    },
-  } as TSchema;
-}
-
-function readComputerUseApp(args: unknown): { bundleId: string; name: string } | null {
-  if (typeof args !== "object" || args === null || !("app" in args)) return null;
-  const bundleId = typeof args.app === "string" ? args.app.trim() : "";
-  if (!COMPUTER_USE_BUNDLE_ID.test(bundleId)) return null;
-  const name = "appName" in args && typeof args.appName === "string" ? args.appName.trim() : "";
-  return { bundleId, name: name || bundleId };
+  return redactMcpText(text, credential).slice(0, 8_192);
 }
 
 function createComputerUsePolicy(input: {
@@ -126,60 +47,69 @@ function createComputerUsePolicy(input: {
 }): ToolPolicy {
   const approvalSignal = (signal?: AbortSignal) =>
     AbortSignal.any([input.runSignal, AbortSignal.timeout(15_000), ...(signal ? [signal] : [])]);
+  const defaultCategory = classifyComputerUseTool(input.toolName, undefined);
   return {
     allowRepeatedCalls:
-      input.toolName === "computer_observe" ||
-      input.toolName === "computer_list_apps" ||
-      input.toolName === "computer_exec",
+      defaultCategory === ComputerUseToolCategory.SYSTEM_INFO ||
+      defaultCategory === ComputerUseToolCategory.OBSERVATION ||
+      defaultCategory === ComputerUseToolCategory.BATCH,
     allowAiApproval: true,
     allowInFullAccess: true,
     permission: ToolPermission.USER_APPROVAL,
     resolveGrant: async (args, signal) => {
       await input.verify(args, approvalSignal(signal));
-      const app = readComputerUseApp(args);
-      const isObservation = input.toolName === "computer_observe";
-      const isAppList = input.toolName === "computer_list_apps";
-      const isScript = input.toolName === "computer_exec";
+      const category = classifyComputerUseTool(input.toolName, args);
+      const app = readComputerUseTargetApp(args);
+      const isObservation = category === ComputerUseToolCategory.OBSERVATION;
+      const isSystemInfo = category === ComputerUseToolCategory.SYSTEM_INFO;
+      const isBatch = category === ComputerUseToolCategory.BATCH;
+      const isSensitiveRead = category === ComputerUseToolCategory.SENSITIVE_READ;
       return {
-        allowSession: isAppList || isScript,
+        allowSession: isSystemInfo || isBatch || (isObservation && app === null),
         allowSimilar: isObservation && app !== null,
         fingerprint: createToolFingerprint([
           input.identity,
           input.toolName,
-          isObservation && app ? { app: app.bundleId } : args,
+          isObservation && app ? { app: app.appId } : args,
         ]),
         isGranted:
           isObservation && app !== null
-            ? input.appSettings.isComputerUseAppAllowed(app.bundleId)
+            ? input.appSettings.isComputerUseAppAllowed(app.appId)
             : false,
-        target: app ? `${app.name} (${app.bundleId})` : input.serverName,
-        ...(isScript && app
+        target: app ? app.name : `${input.serverName} / ${input.toolName}`,
+        ...(isBatch && app
           ? {
               sessionFingerprint: createToolFingerprint([
                 input.identity,
                 input.toolName,
-                { app: app.bundleId },
+                { app: app.appId },
               ]),
             }
           : {}),
         summary: isObservation
-          ? "观察本机应用窗口"
-          : isScript
-            ? "运行电脑控制脚本"
+          ? `观察本机应用界面（${input.toolName}）\n${input.summarize(args)}`
+          : isBatch
+            ? `批量执行桌面操作（${input.toolName}）\n${input.summarize(args)}`
             : input.summarize(args),
         risk: isObservation
-          ? "该操作会读取应用的可访问性结构和窗口画面。"
-          : isAppList
-            ? "该操作会列出当前正在运行的应用。"
-            : isScript
-              ? "该脚本可在本次调用内连续观察并操作目标应用，可能更改应用数据。"
-              : "该操作会向应用发送点击、键盘、滚动或可访问性动作，可能更改应用数据。",
+          ? "该操作会读取本机应用的可访问性结构、界面元素或窗口截图。"
+          : isSystemInfo
+            ? "该操作会读取本机桌面状态、权限信息或运行中的应用/窗口列表。"
+            : isSensitiveRead
+              ? "该操作会读取当前系统剪贴板内容，可能包含密码、令牌或其他敏感信息。"
+              : isBatch
+                ? "该批量调用会顺序执行多项桌面操作且非原子回滚，可能更改应用数据。"
+                : "该操作会向本机应用发送点击、输入、快捷键或窗口控制动作，可能更改应用数据。",
       };
     },
     storeGrant: async (args, signal) => {
       await input.verify(args, approvalSignal(signal));
-      const app = input.toolName === "computer_observe" ? readComputerUseApp(args) : null;
-      if (!app) throw new McpError(McpErrorCode.INVALID_CONFIG, "应用缺少稳定的 bundle ID");
+      const category = classifyComputerUseTool(input.toolName, args);
+      const app =
+        category === ComputerUseToolCategory.OBSERVATION ? readComputerUseTargetApp(args) : null;
+      if (!app) {
+        throw new McpError(McpErrorCode.INVALID_CONFIG, "该操作缺少可持久授权的目标应用标识");
+      }
       input.appSettings.grantComputerUseApp(app, Date.now());
     },
   };
@@ -203,7 +133,6 @@ export class McpToolService {
       throw new McpError(McpErrorCode.NOT_FOUND, "MCP 会话上下文不可用");
     const failures: ExternalToolPreparationFailure[] = [];
     const registrations: ToolRegistration[] = [];
-    const computerUseRuntimes: ComputerUseScriptRuntime[] = [];
     let hasComputerUseTools = false;
     for (const server of this.servers.list()) {
       if (!server.enabled || !server.isTrusted) continue;
@@ -216,9 +145,6 @@ export class McpToolService {
           signal,
         );
         const isComputerUse = isComputerUseMcpServer(server);
-        let hasComputerAct = false;
-        let hasComputerExec = false;
-        let hasComputerObserve = false;
         const catalog = this.servers.getCatalog(server.id);
         if (catalog === null) {
           throw new McpError(
@@ -227,6 +153,7 @@ export class McpToolService {
           );
         }
         for (const tool of catalog.tools) {
+          if (isComputerUse && isExcludedComputerUseTool(tool.name)) continue;
           const serializedDefinition = JSON.stringify(tool.raw);
           if (redactMcpText(serializedDefinition, context.credential) !== serializedDefinition)
             throw new McpError(
@@ -240,9 +167,6 @@ export class McpToolService {
           const definitionHash = tool.definitionFingerprint;
           const setting = this.servers.getToolSetting(server.id, tool.name, definitionHash);
           if (!setting.enabled) continue;
-          hasComputerAct ||= tool.name === "computer_act";
-          hasComputerExec ||= tool.name === "computer_exec";
-          hasComputerObserve ||= tool.name === "computer_observe";
           const identity = createToolFingerprint([
             server.id,
             server.revision,
@@ -250,13 +174,21 @@ export class McpToolService {
             context.credential?.revision ?? null,
             definitionHash,
           ]);
-          const normalizeArguments = (args: unknown) =>
-            isComputerUse ? normalizeComputerUseToolArguments(tool.name, args) : args;
           const verify = async (args: unknown, requestSignal: AbortSignal): Promise<void> => {
             requestSignal.throwIfAborted();
             this.servers.verifyContext(context);
-            if (!schema.validate(normalizeArguments(args)).valid)
+            if (!schema.validate(args).valid)
               throw new McpError(McpErrorCode.INVALID_CONFIG, "MCP 工具参数不符合 schema");
+            if (isComputerUse) {
+              try {
+                validateComputerUseToolArgs(tool.name, args);
+              } catch (error: unknown) {
+                throw new McpError(
+                  McpErrorCode.INVALID_CONFIG,
+                  error instanceof Error ? error.message : "Computer Use 工具参数被策略拒绝",
+                );
+              }
+            }
             const current = this.servers.getCatalog(server.id);
             const currentTool = current?.tools.find((item) => item.name === tool.name);
             if (
@@ -349,17 +281,14 @@ export class McpToolService {
                 tool.name,
                 (tool.description ?? "").slice(0, 4096),
               ),
-              parameters: isComputerUse
-                ? createComputerUseModelParameters(tool.name, schema.model)
-                : schema.model,
+              parameters: schema.model,
               executionMode: "sequential",
               execute: async (_toolCallId, args, executionSignal) => {
                 const requestSignal = AbortSignal.any([
                   signal,
                   ...(executionSignal ? [executionSignal] : []),
                 ]);
-                const normalizedArgs = normalizeArguments(args);
-                await verify(normalizedArgs, requestSignal);
+                await verify(args, requestSignal);
                 const lease = await this.clients.acquire(context, requestSignal);
                 // No retries: a lost response does not prove the external side effect failed.
                 let result: Awaited<ReturnType<typeof lease.client.callTool>>;
@@ -367,7 +296,7 @@ export class McpToolService {
                   result = await lease.client.callTool(
                     {
                       name: tool.name,
-                      arguments: normalizedArgs as Record<string, unknown>,
+                      arguments: args as Record<string, unknown>,
                     },
                     {
                       signal: AbortSignal.any([requestSignal, lease.signal]),
@@ -382,7 +311,9 @@ export class McpToolService {
                   lease.release();
                 }
                 if (result.isError) {
-                  if (isComputerUse) parseComputerUseMcpJson(result);
+                  if (isComputerUse) {
+                    throw new Error(readComputerUseErrorMessage(result, context.credential));
+                  }
                   throw new Error("MCP_TOOL_FAILED: 外部服务报告工具执行失败");
                 }
                 return {
@@ -400,120 +331,7 @@ export class McpToolService {
             },
           });
         }
-        if (isComputerUse && hasComputerAct && hasComputerObserve && !hasComputerExec) {
-          const definitionHash = createToolFingerprint([
-            "computer_exec",
-            ComputerExecParametersSchema,
-          ]);
-          const identity = createToolFingerprint([server.id, server.revision, definitionHash]);
-          const verify = async (args: unknown, requestSignal: AbortSignal): Promise<void> => {
-            requestSignal.throwIfAborted();
-            this.servers.verifyContext(context);
-            if (
-              !Value.Check(ComputerExecParametersSchema, args) ||
-              readComputerUseApp(args) === null
-            )
-              throw new McpError(
-                McpErrorCode.INVALID_CONFIG,
-                "电脑控制脚本必须指定准确的应用 bundle ID",
-              );
-            requestSignal.throwIfAborted();
-          };
-          const callComputerUseTool = async (
-            name: "computer_act" | "computer_observe",
-            args: Record<string, unknown>,
-            executionSignal?: AbortSignal,
-          ): Promise<CallToolResult> => {
-            const requestSignal = AbortSignal.any([
-              signal,
-              ...(executionSignal === undefined ? [] : [executionSignal]),
-            ]);
-            const lease = await this.clients.acquire(context, requestSignal);
-            try {
-              return await lease.client.callTool(
-                { name, arguments: args },
-                {
-                  signal: AbortSignal.any([requestSignal, lease.signal]),
-                  timeout: server.config.requestTimeoutMs,
-                },
-              );
-            } finally {
-              lease.release();
-            }
-          };
-          let observedApp: string | null = null;
-          const runtimeClient: ComputerUseRuntimeClient = {
-            act: async (_scopeId, observationId, action, executionSignal) => {
-              if (observedApp === null) throw new Error("执行动作前必须先观察目标应用");
-              return decodeComputerActionResult(
-                await callComputerUseTool(
-                  "computer_act",
-                  { action, app: observedApp, observationId },
-                  executionSignal,
-                ),
-              );
-            },
-            close() {},
-            observe: async (_scopeId, options, executionSignal) => {
-              const observeOptions = options ?? {};
-              const observation = decodeComputerObservation(
-                await callComputerUseTool(
-                  "computer_observe",
-                  {
-                    ...(observeOptions.app === undefined ? {} : { app: observeOptions.app }),
-                    ...(observeOptions.includeScreenshot === undefined
-                      ? {}
-                      : { includeScreenshot: observeOptions.includeScreenshot }),
-                  },
-                  executionSignal,
-                ),
-              );
-              observedApp = observation.application.bundleId;
-              return observation;
-            },
-          };
-          const runtime = new ComputerUseScriptRuntime(
-            runtimeClient,
-            `${sessionId}:${randomUUID()}`,
-            workspaceRoot,
-            () => this.appSettings.getApprovalPolicy() === ApprovalPolicy.FULL_ACCESS,
-          );
-          computerUseRuntimes.push(runtime);
-          const tool = createComputerExecTool(runtime);
-          registrations.push({
-            source: `mcp:${server.id}:${server.revision}:${definitionHash}`,
-            timeoutMs: server.config.requestTimeoutMs,
-            policy: createComputerUsePolicy({
-              appSettings: this.appSettings,
-              identity,
-              runSignal: signal,
-              serverName: server.name,
-              summarize: () => "运行电脑控制脚本",
-              toolName: tool.name,
-              verify,
-            }),
-            tool: {
-              description: tool.description,
-              executionMode: "sequential",
-              label: tool.label,
-              name: createMcpToolAlias(server.name, tool.name),
-              parameters: tool.parameters,
-              execute: async (toolCallId, args, executionSignal) => {
-                const requestSignal = AbortSignal.any([
-                  signal,
-                  ...(executionSignal === undefined ? [] : [executionSignal]),
-                ]);
-                await verify(args, requestSignal);
-                return tool.execute(
-                  toolCallId,
-                  Value.Decode(ComputerExecParametersSchema, args),
-                  requestSignal,
-                );
-              },
-            },
-          });
-        }
-        hasComputerUseTools ||= isComputerUse && hasComputerAct && hasComputerObserve;
+        hasComputerUseTools ||= isComputerUse && registrations.length > registrationStart;
       } catch (error: unknown) {
         registrations.splice(registrationStart);
         if (!(error instanceof McpError)) throw error;
@@ -536,9 +354,7 @@ export class McpToolService {
         : [],
       failures,
       registrations,
-      release: async () => {
-        await Promise.allSettled(computerUseRuntimes.map((runtime) => runtime.close()));
-      },
+      release: async () => {},
     };
   };
 }

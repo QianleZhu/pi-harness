@@ -1,4 +1,4 @@
-import { COMPUTER_USE_HELPER_COMMAND } from "@pi-harness/computer-use";
+import { COMPUTER_USE_MCP_ARGS, COMPUTER_USE_MCP_COMMAND } from "@pi-harness/computer-use";
 import { type McpServerRecord, McpTransport } from "../../schemas/mcp.js";
 
 export const COMPUTER_USE_MCP_SERVER_NAME = "__pi_plugin_app__:computer-use:computer-use";
@@ -7,8 +7,8 @@ export function isComputerUseMcpServer(server: Pick<McpServerRecord, "config" | 
   return (
     server.name === COMPUTER_USE_MCP_SERVER_NAME &&
     server.config.transport === McpTransport.STDIO &&
-    server.config.command === COMPUTER_USE_HELPER_COMMAND &&
-    server.config.args.length === 1 &&
-    server.config.args[0] === "--mcp"
+    server.config.command === COMPUTER_USE_MCP_COMMAND &&
+    server.config.args.length === COMPUTER_USE_MCP_ARGS.length &&
+    server.config.args.every((value, index) => value === COMPUTER_USE_MCP_ARGS[index])
   );
 }

@@ -45,6 +45,7 @@ catalog:
   "@types/react-dom": ^19.1.0
   "@vitejs/plugin-react": ^5.0.0
   "@gravity-ui/icons": ^2.21.0
+  agent-desktop: 1.4.0
   antd: ^6.6.1
   clsx: ^2.1.1
   diff: ^8.0.0

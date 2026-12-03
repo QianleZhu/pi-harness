@@ -52,6 +52,9 @@ export function readMcpToolContent(
         appendText(`[MCP 返回 ${block.type} 内容，当前未展开]`);
     }
   }
-  if (result.structuredContent !== undefined) appendText(JSON.stringify(result.structuredContent));
+  const hasTextContent = content.some((block) => block.type === "text");
+  if (result.structuredContent !== undefined && !hasTextContent) {
+    appendText(JSON.stringify(result.structuredContent));
+  }
   return content.length > 0 ? content : [{ text: "MCP 工具已完成，未返回内容", type: "text" }];
 }

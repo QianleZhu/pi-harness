@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
   ComputerUsePermission,
+  ComputerUsePermissionState,
   type ComputerUsePermissions,
   openComputerUsePermissionSettings,
   requestComputerUsePermission,
@@ -10,6 +11,13 @@ import {
   appSettingsQueryKeys,
   computerUsePermissionsQueryOptions,
 } from "../api/app-settings-queries";
+
+function isPermissionReady(state: ComputerUsePermissionState | undefined): boolean {
+  return (
+    state === ComputerUsePermissionState.GRANTED ||
+    state === ComputerUsePermissionState.NOT_REQUIRED
+  );
+}
 
 export function useComputerUsePermissions() {
   const queryClient = useQueryClient();
@@ -51,19 +59,14 @@ export function useComputerUsePermissions() {
       setVerifyingPermissions((current) => new Set(current).add(permission));
     },
     onSuccess: (permissions, { action, permission }) => {
-      const isGranted =
+      const detail =
         permission === ComputerUsePermission.ACCESSIBILITY
           ? permissions?.accessibility
           : permissions?.screenRecording;
-      if (action === "request" && permissions !== null && isGranted) {
+      if (action === "request" && permissions !== null && isPermissionReady(detail?.state)) {
         queryClient.setQueryData<ComputerUsePermissions>(
           appSettingsQueryKeys.computerUsePermissions,
-          (current) => ({
-            ...(current ?? permissions),
-            [permission === ComputerUsePermission.ACCESSIBILITY
-              ? "accessibility"
-              : "screenRecording"]: true,
-          }),
+          permissions,
         );
         setVerifyingPermissions((current) => {
           const next = new Set(current);

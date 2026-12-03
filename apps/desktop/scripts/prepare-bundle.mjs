@@ -16,29 +16,14 @@ import { parseEnv } from "node:util";
 const desktopRoot = fileURLToPath(new URL("../", import.meta.url));
 const workspaceRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const tauriRoot = join(desktopRoot, "src-tauri");
-const desktopPackage = JSON.parse(readFileSync(join(desktopRoot, "package.json"), "utf8"));
 const daemonRoot = join(tauriRoot, "resources", "daemon");
 const desktopOAuthPath = join(daemonRoot, "desktop-oauth.env");
 const binariesRoot = join(tauriRoot, "binaries");
-const computerUseManifest = join(workspaceRoot, "packages", "computer-use", "native", "Cargo.toml");
-const computerUseBinary = join(
-  workspaceRoot,
-  "packages",
-  "computer-use",
-  "native",
-  "target",
-  "release",
-  `pi-computer-use-helper${process.platform === "win32" ? ".exe" : ""}`,
-);
 const targetTriple = execFileSync("rustc", ["--print", "host-tuple"], {
   encoding: "utf8",
 }).trim();
 const extension = process.platform === "win32" ? ".exe" : "";
 const sidecarPath = join(binariesRoot, `pi-harness-node-${targetTriple}${extension}`);
-const computerUseSidecarPath = join(
-  binariesRoot,
-  `pi-computer-use-helper-${targetTriple}${extension}`,
-);
 const targetArchitecture = targetTriple.startsWith("aarch64")
   ? "arm64"
   : targetTriple.startsWith("x86_64")
@@ -83,16 +68,64 @@ if (!githubClientId) {
 writeFileSync(desktopOAuthPath, `PI_HARNESS_GITHUB_CLIENT_ID=${JSON.stringify(githubClientId)}\n`, {
   mode: 0o600,
 });
-execFileSync("cargo", ["build", "--manifest-path", computerUseManifest, "--release"], {
-  cwd: workspaceRoot,
-  stdio: "inherit",
-});
-if (process.platform === "darwin") {
-  execFileSync("node", [join(workspaceRoot, "packages/computer-use/scripts/prepare-app.mjs")], {
-    cwd: workspaceRoot,
-    env: { ...process.env, PI_HARNESS_APP_VERSION: desktopPackage.version },
-    stdio: "inherit",
-  });
+
+const agentDesktopBinDir = join(daemonRoot, "node_modules", "agent-desktop", "bin");
+const agentDesktopBinaryName = `agent-desktop-${process.platform}-${process.arch}${extension}`;
+const agentDesktopBinaryPath = join(agentDesktopBinDir, agentDesktopBinaryName);
+const agentDesktopHelperNames =
+  process.platform === "darwin"
+    ? [`agent-desktop-macos-helper-darwin-${process.arch}`]
+    : process.platform === "linux"
+      ? [`agent-desktop-linux-clipboard-owner-linux-${process.arch}`]
+      : [];
+
+if (existsSync(agentDesktopBinDir)) {
+  const retainedFiles = new Set([
+    "agent-desktop",
+    agentDesktopBinaryName,
+    `${agentDesktopBinaryName}.sha256`,
+    ...agentDesktopHelperNames.flatMap((name) => [name, `${name}.sha256`]),
+  ]);
+  for (const entry of readdirSync(agentDesktopBinDir)) {
+    if (!retainedFiles.has(entry)) {
+      rmSync(join(agentDesktopBinDir, entry), { force: true, recursive: true });
+    }
+  }
+  if (process.platform === "linux") {
+    const linuxHelperSource = join(
+      agentDesktopBinDir,
+      `agent-desktop-linux-clipboard-owner-linux-${process.arch}`,
+    );
+    const linuxHelperTarget = join(agentDesktopBinDir, "agent-desktop-linux-clipboard-owner");
+    if (existsSync(linuxHelperSource)) {
+      copyFileSync(linuxHelperSource, linuxHelperTarget);
+      chmodSync(linuxHelperTarget, 0o755);
+    }
+  }
+  if (process.platform !== "win32") {
+    for (const file of [
+      agentDesktopBinaryPath,
+      ...agentDesktopHelperNames.map((name) => join(agentDesktopBinDir, name)),
+    ]) {
+      if (existsSync(file)) chmodSync(file, 0o755);
+    }
+  }
+  if (process.platform === "darwin") {
+    const signingIdentity = process.env.APPLE_SIGNING_IDENTITY;
+    if (signingIdentity && signingIdentity !== "-") {
+      for (const file of [
+        agentDesktopBinaryPath,
+        ...agentDesktopHelperNames.map((name) => join(agentDesktopBinDir, name)),
+      ]) {
+        if (!existsSync(file)) continue;
+        execFileSync(
+          "/usr/bin/codesign",
+          ["--force", "--options", "runtime", "--timestamp", "--sign", signingIdentity, file],
+          { stdio: "inherit" },
+        );
+      }
+    }
+  }
 }
 
 mkdirSync(binariesRoot, { recursive: true });
@@ -102,10 +135,8 @@ for (const file of readdirSync(binariesRoot)) {
   }
 }
 copyFileSync(process.execPath, sidecarPath);
-copyFileSync(computerUseBinary, computerUseSidecarPath);
 if (process.platform !== "win32") {
   chmodSync(sidecarPath, 0o755);
-  chmodSync(computerUseSidecarPath, 0o755);
 }
 
 for (const requiredPath of [
@@ -114,7 +145,7 @@ for (const requiredPath of [
   desktopOAuthPath,
   join(daemonRoot, "node_modules", "tsx"),
   join(workspaceRoot, "apps", "web", "dist", "index.html"),
-  computerUseSidecarPath,
+  agentDesktopBinaryPath,
   sidecarPath,
 ]) {
   if (!existsSync(requiredPath))

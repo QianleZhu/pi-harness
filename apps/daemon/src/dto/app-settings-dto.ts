@@ -88,10 +88,10 @@ export const UpdateAppSettingsDtoSchema = Type.Object(
 );
 
 export const ComputerUseAllowedAppParamsSchema = Type.Object({
-  bundleId: Type.String({
-    maxLength: 500,
-    minLength: 3,
-    pattern: "^[A-Za-z0-9][A-Za-z0-9-]*(?:\\.[A-Za-z0-9][A-Za-z0-9-]*)+$",
+  appId: Type.String({
+    maxLength: 200,
+    minLength: 1,
+    pattern: "^[^\\x00-\\x1f\\x7f]+$",
   }),
 });
 

@@ -601,6 +601,9 @@ export class RunCoordinator {
     ) {
       this.inputQueue.onMessageStarted(event.message.queuedInputId);
     }
+    if (event.type === "turn_start") {
+      activeRun.turnIndex = (activeRun.turnIndex ?? 0) + 1;
+    }
     const draft = adaptAgentEvent(event, activeRun);
     if (draft === null) return;
     if (event.type === "agent_end") {
@@ -851,6 +854,7 @@ export class RunCoordinator {
       runId: input.runId,
       startMessageIndex: this.agent.state.messages.length,
       streamFn: input.streamFn,
+      turnIndex: 0,
     };
     this.activeRun = activeRun;
     this.pendingRunOutcome = null;

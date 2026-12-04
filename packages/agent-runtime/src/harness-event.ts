@@ -86,6 +86,9 @@ export const HarnessEventType = {
   RUN_AWAITING_INPUT: "run.awaiting_input",
   // 用户提供输入后，暂停的 run 恢复执行
   RUN_RESUMED: "run.resumed",
+  // Run 内单轮 Agent 循环（对应 pi-agent-core 的 turn_start / turn_end）
+  TURN_STARTED: "turn.started",
+  TURN_COMPLETED: "turn.completed",
   /**
    * message消息事件
    */
@@ -118,6 +121,8 @@ export const HarnessEventType = {
   COMMAND_UPDATED: "command.updated",
   COMMAND_EXITED: "command.exited",
   SUBAGENT_STARTED: "subagent.started",
+  SUBAGENT_TURN_STARTED: "subagent.turn.started",
+  SUBAGENT_TURN_COMPLETED: "subagent.turn.completed",
   SUBAGENT_TOOLS_LOADED: "subagent.tools_loaded",
   SUBAGENT_MESSAGE_STARTED: "subagent.message.started",
   SUBAGENT_MESSAGE_DELTA: "subagent.message.delta",
@@ -292,6 +297,63 @@ export interface RunStartedData {
   systemPrompt?: string;
   thinkingLevel: ModelThinkingLevel;
   tools?: RunToolDefinition[];
+}
+
+// 对应 pi-agent-core 的 turn_start：Run 内第 N 轮模型/工具循环开始
+export interface TurnStartedData {
+  turnIndex: number;
+}
+
+// 对应 pi-agent-core 的 turn_end：Run 内第 N 轮模型/工具循环结束（消息与工具结果已由 message.completed 持久化）
+export interface TurnCompletedData {
+  stopReason?: string;
+  toolResultCount: number;
+  turnIndex: number;
+}
+
+export interface SubAgentTurnStartedData extends TurnStartedData {
+  executionId: string;
+  parentExecutionId?: string;
+}
+
+export interface SubAgentTurnCompletedData extends TurnCompletedData {
+  executionId: string;
+  parentExecutionId?: string;
+}
+
+export function isTurnStartedData(value: unknown): value is TurnStartedData {
+  return isPlainObject(value) && Number.isInteger(value.turnIndex) && value.turnIndex >= 1;
+}
+
+export function isTurnCompletedData(value: unknown): value is TurnCompletedData {
+  return (
+    isPlainObject(value) &&
+    Number.isInteger(value.turnIndex) &&
+    value.turnIndex >= 1 &&
+    Number.isInteger(value.toolResultCount) &&
+    value.toolResultCount >= 0 &&
+    (value.stopReason === undefined || typeof value.stopReason === "string")
+  );
+}
+
+export function isSubAgentTurnStartedData(value: unknown): value is SubAgentTurnStartedData {
+  return (
+    isPlainObject(value) &&
+    typeof value.executionId === "string" &&
+    value.executionId.length > 0 &&
+    (value.parentExecutionId === undefined || typeof value.parentExecutionId === "string") &&
+    isTurnStartedData(value)
+  );
+}
+
+export function isSubAgentTurnCompletedData(value: unknown): value is SubAgentTurnCompletedData {
+  return (
+    isPlainObject(value) &&
+    typeof value.executionId === "string" &&
+    value.executionId.length > 0 &&
+    (value.parentExecutionId === undefined || typeof value.parentExecutionId === "string") &&
+    isTurnCompletedData(value)
+  );
 }
 
 // context.usage_snapshot：一次模型请求前的完整 Session Context，不是单轮消息

@@ -222,7 +222,7 @@ function findUserTurnCutIndex(
     }
   }
 
-  // 否则（例如同 Run 内插话 / follow-up），回退覆盖紧邻该用户消息的 message.started。
+  // 否则（例如同 Run 内插话 / follow-up），回退覆盖紧邻该用户消息的 message.started 及空转的 turn.started。
   let cutIndex = targetIndex;
   while (cutIndex > 0) {
     const previous = events[cutIndex - 1];
@@ -233,11 +233,53 @@ function findUserTurnCutIndex(
       isUserMessageData(previous.data)
     ) {
       cutIndex -= 1;
+      continue;
+    }
+    if (
+      previous &&
+      previous.runId === target.runId &&
+      previous.type === HarnessEventType.TURN_STARTED
+    ) {
+      cutIndex -= 1;
       break;
     }
     break;
   }
   return cutIndex;
+}
+
+function isSubAgentEvent(event: HarnessEvent): boolean {
+  return (
+    event.type.startsWith("subagent.") ||
+    (isPlainObject(event.data) && typeof event.data.executionId === "string")
+  );
+}
+
+function readToolCallId(value: unknown): string | undefined {
+  return isPlainObject(value) && typeof value.toolCallId === "string" && value.toolCallId.length > 0
+    ? value.toolCallId
+    : undefined;
+}
+
+function findToolCompletionCutIndex(events: readonly HarnessEvent[], targetIndex: number): number {
+  const target = events[targetIndex];
+  if (!target) return targetIndex;
+  const toolCallId = readToolCallId(target.data);
+  if (!toolCallId || target.runId === undefined) return targetIndex;
+
+  for (let index = targetIndex + 1; index < events.length; index += 1) {
+    const event = events[index];
+    if (!event || event.runId !== target.runId) continue;
+    if (TERMINAL_RUN_EVENT_TYPES.has(event.type)) break;
+    if (event.type !== HarnessEventType.MESSAGE_COMPLETED) continue;
+    if (isToolResultMessageData(event.data) && event.data.toolCallId === toolCallId) {
+      return index;
+    }
+    if (isAssistantMessageData(event.data) || isUserMessageData(event.data)) {
+      break;
+    }
+  }
+  return targetIndex;
 }
 
 function hasAnyCompletedMessageBetween(
@@ -264,76 +306,56 @@ function isErrorOrAbortedAssistant(value: unknown): boolean {
 
 interface MessageSequenceState {
   hasProtocolViolation: boolean;
-  lastEffectiveRole: "none" | "user" | "assistant" | "toolResult";
-  lastEffectiveAssistantHasToolCalls: boolean;
-  openToolCallIds: Set<string>;
+  pendingToolCallIds: Set<string>;
+  seenToolResultIds: Set<string>;
 }
 
 function createMessageSequenceState(): MessageSequenceState {
   return {
     hasProtocolViolation: false,
-    lastEffectiveAssistantHasToolCalls: false,
-    lastEffectiveRole: "none",
-    openToolCallIds: new Set<string>(),
+    pendingToolCallIds: new Set<string>(),
+    seenToolResultIds: new Set<string>(),
   };
 }
 
 /**
- * 按大模型协议与 pi-ai transformMessages 行为推进消息状态机：
- * 1. stopReason 为 error/aborted 的 assistant 不会被 pi-ai 回放，不计为有效回复；
- * 2. 有效 assistant 发出 toolCall 后，紧随其后的消息必须是对应 toolCallId 的 toolResult，
- *    不能穿插 user/assistant，也不能出现孤儿 toolResult；
- * 3. 非空历史末尾要安全承接下一条 user 消息，必须停在无 toolCall 的有效 assistant 回复上。
+ * 与 pi-ai transformMessages 保持一致的最小协议状态机（仅拦截会导致 AI API 400 拒收的坏账）：
+ * 1. stopReason 为 error/aborted 的 assistant 会被 pi-ai 跳过，且 pi-ai 会先为此前未闭合的 toolCall 补合成结果；
+ * 2. 新的 user 或有效 assistant 到达时，pi-ai 会自动为前序未闭合 toolCall 补合成 toolResult，因此不视为协议坏账；
+ * 3. 只有孤儿 toolResult（找不到前序有效 assistant 对应 toolCallId）或同一 toolCallId 的重复 toolResult
+ *    会被 pi-ai 原样透传并触发主流模型 API 400 拒绝，必须阻止分叉。
  */
 function advanceMessageSequenceState(state: MessageSequenceState, data: unknown): void {
   if (state.hasProtocolViolation) return;
 
   if (isAssistantMessageData(data)) {
+    state.pendingToolCallIds.clear();
+    state.seenToolResultIds.clear();
     if (isErrorOrAbortedAssistant(data)) {
-      if (state.openToolCallIds.size > 0) {
-        state.hasProtocolViolation = true;
-      }
-      return;
-    }
-    if (state.openToolCallIds.size > 0) {
-      state.hasProtocolViolation = true;
       return;
     }
     const toolCallIds = extractAssistantToolCallIds(data);
     for (const toolCallId of toolCallIds) {
-      state.openToolCallIds.add(toolCallId);
+      state.pendingToolCallIds.add(toolCallId);
     }
-    state.lastEffectiveRole = "assistant";
-    state.lastEffectiveAssistantHasToolCalls = toolCallIds.length > 0;
     return;
   }
 
   if (isToolResultMessageData(data)) {
     const toolCallId = String(data.toolCallId);
-    if (!state.openToolCallIds.has(toolCallId)) {
+    if (!state.pendingToolCallIds.has(toolCallId) || state.seenToolResultIds.has(toolCallId)) {
       state.hasProtocolViolation = true;
       return;
     }
-    state.openToolCallIds.delete(toolCallId);
-    state.lastEffectiveRole = "toolResult";
-    state.lastEffectiveAssistantHasToolCalls = false;
+    state.pendingToolCallIds.delete(toolCallId);
+    state.seenToolResultIds.add(toolCallId);
     return;
   }
 
   if (isUserMessageData(data)) {
-    if (state.openToolCallIds.size > 0) {
-      state.hasProtocolViolation = true;
-      return;
-    }
-    state.lastEffectiveRole = "user";
-    state.lastEffectiveAssistantHasToolCalls = false;
+    state.pendingToolCallIds.clear();
+    state.seenToolResultIds.clear();
   }
-}
-
-function isSafeContinuationEnding(state: MessageSequenceState): boolean {
-  if (state.hasProtocolViolation || state.openToolCallIds.size > 0) return false;
-  if (state.lastEffectiveRole === "none") return true;
-  return state.lastEffectiveRole === "assistant" && !state.lastEffectiveAssistantHasToolCalls;
 }
 
 function assertValidForkSlice(events: readonly HarnessEvent[]): void {
@@ -356,28 +378,16 @@ function assertValidForkSlice(events: readonly HarnessEvent[]): void {
     }
   }
 
-  if (messageState.openToolCallIds.size > 0) {
-    throw new SessionForkError(
-      SessionForkErrorCode.TARGET_UNSAFE,
-      "分叉截断位置存在未闭合的工具调用，请选择完整回复或已结束的 Run",
-    );
-  }
   if (messageState.hasProtocolViolation) {
     throw new SessionForkError(
       SessionForkErrorCode.TARGET_UNSAFE,
-      "分叉前缀存在孤儿工具结果或乱序工具调用，无法安全发给模型",
+      "分叉前缀存在孤儿或重复的工具结果，会导致模型 API 拒绝请求",
     );
   }
   if (openSubAgentIds.size > 0) {
     throw new SessionForkError(
       SessionForkErrorCode.TARGET_UNSAFE,
       "分叉截断位置存在未结束的子代理执行，请选择已结束的 Run",
-    );
-  }
-  if (!isSafeContinuationEnding(messageState)) {
-    throw new SessionForkError(
-      SessionForkErrorCode.TARGET_UNSAFE,
-      "分叉末尾未停在正常完成的助手回复上（可能停在工具结果、未答复用户消息或出错回复），请选择其他安全节点",
     );
   }
 }
@@ -568,26 +578,16 @@ export function collectForkableEvents(
 
   const { runTerminalIndexById } = indexRuns(linearEvents);
 
-  // 按与 buildForkedSessionEvents 完全一致的状态机逐条扫描安全闭合点。
+  // 预计算每个位置之前/之后是否满足最小协议红线（无孤儿/重复 toolResult、无未结束子代理），
+  // 确保与 buildForkedSessionEvents 100% 严格一致。
   const messageState = createMessageSequenceState();
   const openSubAgentIds = new Set<string>();
+  const validBeforeIndex: boolean[] = new Array(linearEvents.length);
+  const validAfterIndex: boolean[] = new Array(linearEvents.length);
 
-  for (const event of linearEvents) {
-    const isRunCompleted = event.runId === undefined || runTerminalIndexById.has(event.runId);
+  for (const [index, event] of linearEvents.entries()) {
+    validBeforeIndex[index] = !messageState.hasProtocolViolation && openSubAgentIds.size === 0;
 
-    // 对 USER 消息（改词重发）：所属 Run 已终结，且截断到它之前的前缀满足模型继续对话的全部不变量。
-    if (
-      event.type === HarnessEventType.MESSAGE_COMPLETED &&
-      isUserMessageData(event.data) &&
-      !isInternalAgentMessage(event.data) &&
-      isRunCompleted &&
-      openSubAgentIds.size === 0 &&
-      isSafeContinuationEnding(messageState)
-    ) {
-      result.set(event.seq, { includeTargetEvent: false });
-    }
-
-    // 推进截至当前事件后的闭合状态。
     if (event.type === HarnessEventType.MESSAGE_COMPLETED) {
       advanceMessageSequenceState(messageState, event.data);
     } else if (
@@ -602,23 +602,36 @@ export function collectForkableEvents(
       openSubAgentIds.delete(event.data.executionId);
     }
 
+    validAfterIndex[index] = !messageState.hasProtocolViolation && openSubAgentIds.size === 0;
+  }
+
+  for (const [index, event] of linearEvents.entries()) {
+    if (isSubAgentEvent(event)) continue;
+    const isRunCompleted = event.runId === undefined || runTerminalIndexById.has(event.runId);
     if (!isRunCompleted) continue;
 
+    // 对 USER 消息（改词重发）：截断到它之前，检查前置切片是否安全。
     if (
-      event.type === HarnessEventType.RUN_STARTED &&
-      event.runId !== undefined &&
-      runTerminalIndexById.has(event.runId)
+      event.type === HarnessEventType.MESSAGE_COMPLETED &&
+      isUserMessageData(event.data) &&
+      !isInternalAgentMessage(event.data)
     ) {
-      result.set(event.seq, { includeTargetEvent: true });
+      if (validBeforeIndex[index]) {
+        result.set(event.seq, { includeTargetEvent: false });
+      }
+      continue;
+    }
+
+    if (event.type === HarnessEventType.RUN_STARTED && event.runId !== undefined) {
+      const terminalIndex = runTerminalIndexById.get(event.runId);
+      if (terminalIndex !== undefined && validAfterIndex[terminalIndex]) {
+        result.set(event.seq, { includeTargetEvent: true });
+      }
       continue;
     }
 
     if (TERMINAL_RUN_EVENT_TYPES.has(event.type)) {
-      if (
-        openSubAgentIds.size === 0 &&
-        messageState.lastEffectiveRole === "assistant" &&
-        isSafeContinuationEnding(messageState)
-      ) {
+      if (validAfterIndex[index]) {
         result.set(event.seq, { includeTargetEvent: true });
       }
       continue;
@@ -626,24 +639,21 @@ export function collectForkableEvents(
 
     if (
       event.type === HarnessEventType.MESSAGE_COMPLETED &&
-      isAssistantMessageData(event.data) &&
-      !isErrorOrAbortedAssistant(event.data) &&
-      extractAssistantToolCallIds(event.data).length === 0 &&
-      openSubAgentIds.size === 0 &&
-      isSafeContinuationEnding(messageState)
+      (isAssistantMessageData(event.data) || isToolResultMessageData(event.data))
     ) {
-      result.set(event.seq, { includeTargetEvent: true });
+      if (validAfterIndex[index]) {
+        result.set(event.seq, { includeTargetEvent: true });
+      }
+      continue;
     }
-  }
 
-  // 若 RUN_STARTED 对应的 Run 结束时存在未闭合工具调用或子代理，撤回其可分叉标记。
-  for (const [runId, terminalIndex] of runTerminalIndexById.entries()) {
-    const terminalEvent = linearEvents[terminalIndex];
-    if (!terminalEvent || !result.has(terminalEvent.seq)) {
-      for (const event of linearEvents) {
-        if (event.runId === runId && event.type === HarnessEventType.RUN_STARTED) {
-          result.delete(event.seq);
-        }
+    if (
+      event.type === HarnessEventType.TOOL_COMPLETED ||
+      event.type === HarnessEventType.TOOL_FAILED
+    ) {
+      const effectiveCutIndex = findToolCompletionCutIndex(linearEvents, index);
+      if (validAfterIndex[effectiveCutIndex]) {
+        result.set(event.seq, { includeTargetEvent: true });
       }
     }
   }
@@ -701,6 +711,13 @@ export function buildForkedSessionEvents(
       throw new SessionForkError(
         SessionForkErrorCode.TARGET_NOT_FOUND,
         "分叉目标事件不存在或已被历史分支覆盖",
+      );
+    }
+
+    if (isSubAgentEvent(target)) {
+      throw new SessionForkError(
+        SessionForkErrorCode.TARGET_UNSAFE,
+        "不能在子代理内部事件处分叉，请选择主 Agent 的历史节点",
       );
     }
 
@@ -763,21 +780,17 @@ export function buildForkedSessionEvents(
       slice = linearEvents.slice(0, targetIndex + 1);
       effectiveSourceEventSeq = target.seq;
     } else if (
-      target.type === HarnessEventType.MESSAGE_COMPLETED &&
-      isAssistantMessageData(target.data)
+      (target.type === HarnessEventType.MESSAGE_COMPLETED &&
+        (isAssistantMessageData(target.data) || isToolResultMessageData(target.data))) ||
+      target.type === HarnessEventType.TOOL_COMPLETED ||
+      target.type === HarnessEventType.TOOL_FAILED
     ) {
-      if (isErrorOrAbortedAssistant(target.data)) {
-        throw new SessionForkError(
-          SessionForkErrorCode.TARGET_UNSAFE,
-          "不能在出错或被中止的助手回复处分叉，请选择前面的正常回复或用户消息改词重发",
-        );
-      }
-      if (extractAssistantToolCallIds(target.data).length > 0) {
-        throw new SessionForkError(
-          SessionForkErrorCode.TARGET_UNSAFE,
-          "不能在包含工具调用的中间回复处分叉，请选择完整回复或已结束的 Run",
-        );
-      }
+      const cutIndex =
+        target.type === HarnessEventType.TOOL_COMPLETED ||
+        target.type === HarnessEventType.TOOL_FAILED
+          ? findToolCompletionCutIndex(linearEvents, targetIndex)
+          : targetIndex;
+      const cutEvent = linearEvents[cutIndex] ?? target;
       const terminalIndex =
         target.runId === undefined ? undefined : runTerminalIndexById.get(target.runId);
       const terminalEvent = terminalIndex === undefined ? undefined : linearEvents[terminalIndex];
@@ -785,26 +798,26 @@ export function buildForkedSessionEvents(
         target.runId !== undefined &&
         terminalIndex !== undefined &&
         terminalEvent !== undefined &&
-        !hasAnyCompletedMessageBetween(linearEvents, target.runId, targetIndex, terminalIndex)
+        !hasAnyCompletedMessageBetween(linearEvents, target.runId, cutIndex, terminalIndex)
       ) {
-        // 该助手回复是本 Run 最后一条消息：一并包含原 Run 终态事件，保持完整轨迹。
+        // 该节点之后到 Run 终态前已无其他完成消息：一并包含原 Run 终态事件，保持完整轨迹。
         slice = linearEvents.slice(0, terminalIndex + 1);
         effectiveSourceEventSeq = terminalEvent.seq;
       } else {
-        // 多轮同 Run 中间某条无工具调用的完整助手回复：截断于此，并补齐该 Run 的终态。
-        slice = linearEvents.slice(0, targetIndex + 1);
-        effectiveSourceEventSeq = target.seq;
+        // Run 中间节点截断：包含截至目标节点的全部事件，并补齐该 Run 终态以保持新会话空闲。
+        slice = linearEvents.slice(0, cutIndex + 1);
+        effectiveSourceEventSeq = cutEvent.seq;
         if (target.runId !== undefined) {
           needsSyntheticCloseForRun = {
             runId: target.runId,
-            timestamp: target.timestamp,
+            timestamp: cutEvent.timestamp,
           };
         }
       }
     } else {
       throw new SessionForkError(
         SessionForkErrorCode.TARGET_UNSAFE,
-        "当前选中的事件不支持直接分叉，请选择用户消息、完整助手回复或已结束的 Run",
+        "当前选中的事件不支持直接分叉，请选择用户消息、助手回复、工具结果或已结束的 Run",
       );
     }
   }

@@ -12,41 +12,62 @@ import { isTraceRecordInRange } from "../utils/is-trace-record-in-range";
 import { TraceKindChip } from "./trace-kind-chip";
 
 interface TraceEventListItem {
+  isRunStart: boolean;
   isTurnStart: boolean;
   record: AgentTraceRecord;
 }
 
-function toTraceEventListItems(records: readonly AgentTraceRecord[]): TraceEventListItem[] {
+function toTraceEventListItems(
+  records: readonly AgentTraceRecord[],
+  isSubAgent: boolean,
+): TraceEventListItem[] {
   return records.map((record, index) => {
     const previous = records[index - 1];
+    const hasRun = !isSubAgent && record.runIndex > 0;
     const hasTurn = record.turn > 0;
 
     return {
-      isTurnStart: hasTurn && record.turn !== previous?.turn,
+      isRunStart: hasRun && record.runIndex !== previous?.runIndex,
+      isTurnStart:
+        hasTurn && (record.turn !== previous?.turn || record.runIndex !== previous?.runIndex),
       record,
     };
   });
 }
 
 function TraceTurnRail({
-  isSubAgent,
   isRecordSelected,
+  isRunSelected,
+  isRunStart,
+  isSubAgent,
   isTurnSelected,
   isTurnStart,
+  runIndex,
   turn,
 }: {
-  isSubAgent: boolean;
   isRecordSelected: boolean;
+  isRunSelected: boolean;
+  isRunStart: boolean;
+  isSubAgent: boolean;
   isTurnSelected: boolean;
   isTurnStart: boolean;
+  runIndex: number;
   turn: number;
 }) {
   return (
-    <span className={`relative shrink-0 self-stretch ${isSubAgent ? "w-6" : "w-10"}`}>
-      {turn > 0 && isTurnStart ? (
+    <span className={`relative shrink-0 self-stretch ${isSubAgent ? "w-14" : "w-16"}`}>
+      {isRunStart && runIndex > 0 ? (
         <span
-          className={`absolute top-0 left-0 z-20 rounded-sm px-1 py-0.5 text-[9px] leading-none font-medium tabular-nums ${
-            isTurnSelected ? "bg-accent/12 text-accent" : "bg-default text-foreground"
+          className={`absolute top-1/2 left-5 z-20 -translate-y-1/2 rounded-sm px-1 py-0.5 text-[9px] leading-none font-semibold tabular-nums ${
+            isRunSelected ? "bg-accent/16 text-accent" : "bg-accent/10 text-accent"
+          }`}
+        >
+          Run {runIndex}
+        </span>
+      ) : turn > 0 && isTurnStart ? (
+        <span
+          className={`absolute top-1/2 left-5 z-20 -translate-y-1/2 rounded-sm px-1 py-0.5 text-[9px] leading-none font-medium tabular-nums ${
+            isTurnSelected ? "bg-accent/12 text-accent" : "bg-default text-muted"
           }`}
         >
           Turn {turn}
@@ -85,7 +106,7 @@ export const TraceEventList = memo(function TraceEventList({
   onSelect,
 }: TraceEventListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
-  const items = useMemo(() => toTraceEventListItems(records), [records]);
+  const items = useMemo(() => toTraceEventListItems(records, isSubAgent), [records, isSubAgent]);
   const selectedIndex = useMemo(
     () =>
       selectedRequestRecordId === null
@@ -93,7 +114,9 @@ export const TraceEventList = memo(function TraceEventList({
         : -1,
     [items, selectedRecordId, selectedRequestRecordId],
   );
-  const selectedTurn = selectedIndex >= 0 ? (items[selectedIndex]?.record.turn ?? null) : null;
+  const selectedRecord = selectedIndex >= 0 ? items[selectedIndex]?.record : undefined;
+  const selectedRunIndex = selectedRecord?.runIndex ?? null;
+  const selectedTurn = selectedRecord?.turn ?? null;
   const virtualizer = useVirtualizer({
     count: items.length,
     estimateSize: () => AGENT_TRACE_EVENT_ROW_HEIGHT,
@@ -139,9 +162,12 @@ export const TraceEventList = memo(function TraceEventList({
           const item = items[virtualItem.index];
           if (!item) return null;
 
-          const { record, isTurnStart } = item;
+          const { isRunStart, isTurnStart, record } = item;
           const isInRange = isTraceRecordInRange(virtualItem.index, range);
           const isSelected = selectedRequestRecordId === null && record.id === selectedRecordId;
+          const isRunSelected = record.runIndex > 0 && record.runIndex === selectedRunIndex;
+          const isTurnSelected =
+            record.turn > 0 && record.runIndex === selectedRunIndex && record.turn === selectedTurn;
 
           return (
             <li
@@ -157,7 +183,7 @@ export const TraceEventList = memo(function TraceEventList({
                   <Button
                     aria-label={`查看 Request #${record.request}`}
                     aria-pressed={selectedRequestRecordId === record.id}
-                    className="group absolute top-0 left-2.5 z-40 h-5! min-h-5! w-5! min-w-5! -translate-x-1/2 -translate-y-1/2 rounded-full! p-0! [--button-bg:transparent] [--button-bg-hover:transparent] [--button-bg-pressed:transparent]"
+                    className="group absolute top-1/2 left-2.5 z-40 h-5! min-h-5! w-5! min-w-5! -translate-x-1/2 -translate-y-1/2 rounded-full! p-0! [--button-bg:transparent] [--button-bg-hover:transparent] [--button-bg-pressed:transparent]"
                     size="sm"
                     variant="ghost"
                     onPress={() => onOpenRequest(record.id)}
@@ -178,7 +204,7 @@ export const TraceEventList = memo(function TraceEventList({
                 fullWidth
                 aria-label={`查看轨迹记录：${record.label}`}
                 aria-selected={isSelected}
-                className={`${TRACE_EVENT_ROW_BUTTON_CLASS_NAME} ${isSelected ? TRACE_EVENT_ROW_SELECTED_CLASS_NAME : ""} ${isInRange ? "opacity-100" : "opacity-40"}`}
+                className={`${TRACE_EVENT_ROW_BUTTON_CLASS_NAME} ${isRunStart && virtualItem.index > 0 ? "border-t border-separator" : ""} ${isSelected ? TRACE_EVENT_ROW_SELECTED_CLASS_NAME : ""} ${isInRange ? "opacity-100" : "opacity-40"}`}
                 data-current={isSelected || undefined}
                 size="sm"
                 variant="ghost"
@@ -186,10 +212,13 @@ export const TraceEventList = memo(function TraceEventList({
               >
                 <span className="flex h-full min-w-0 w-full items-stretch">
                   <TraceTurnRail
-                    isSubAgent={isSubAgent}
                     isRecordSelected={isSelected}
-                    isTurnSelected={record.turn === selectedTurn}
+                    isRunSelected={isRunSelected}
+                    isRunStart={isRunStart}
+                    isSubAgent={isSubAgent}
+                    isTurnSelected={isTurnSelected}
                     isTurnStart={isTurnStart}
+                    runIndex={record.runIndex}
                     turn={record.turn}
                   />
                   <span className="flex min-w-0 flex-1 items-center gap-2 pr-3">

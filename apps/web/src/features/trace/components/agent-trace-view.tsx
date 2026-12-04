@@ -127,14 +127,22 @@ export function AgentTraceView({ events, isForking = false, onForkAtEvent }: Age
   const selectedStep =
     selectedRecord && trace
       ? trace.records
-          .filter((record) => record.turn === selectedRecord.turn)
+          .filter(
+            (record) =>
+              record.runIndex === selectedRecord.runIndex && record.turn === selectedRecord.turn,
+          )
           .findIndex((record) => record.id === selectedRecord.id) + 1
       : 0;
   const visibleRecordCount = records.filter((_, index) =>
     isTraceRecordInRange(index, range),
   ).length;
+  const runCount = new Set(
+    trace?.records.filter((record) => record.runIndex > 0).map((record) => record.runIndex) ?? [],
+  ).size;
   const turnCount = new Set(
-    trace?.records.filter((record) => record.turn > 0).map((record) => record.turn) ?? [],
+    trace?.records
+      .filter((record) => record.turn > 0)
+      .map((record) => `${record.runIndex}:${record.turn}`) ?? [],
   ).size;
   const toolCallCount = new Set(
     (trace?.records ?? [])
@@ -228,11 +236,12 @@ export function AgentTraceView({ events, isForking = false, onForkAtEvent }: Age
                   {formatTraceDuration(trace.durationMs)}
                 </span>
                 {!isSubAgent ? (
-                  <span className="flex items-center gap-1 text-[11px] text-muted">
+                  <span className="flex items-center gap-1 text-[11px] tabular-nums text-muted">
                     <ListTree className="size-3" />
-                    {turnCount} 轮
+                    {runCount} 次 Run
                   </span>
                 ) : null}
+                <span className="text-[11px] tabular-nums text-muted">{turnCount} 个 Turn</span>
                 <span className="flex items-center gap-1 text-[11px] text-muted">
                   <Wrench className="size-3" />
                   {toolCallCount} 次调用
@@ -311,6 +320,7 @@ export function AgentTraceView({ events, isForking = false, onForkAtEvent }: Age
         </div>
 
         <TraceTimeline
+          isSubAgent={isSubAgent}
           range={range}
           records={records}
           selectedRecordId={selectedRecordId}

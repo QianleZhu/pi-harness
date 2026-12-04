@@ -20,9 +20,10 @@ import { formatTraceDuration } from "../utils/format-trace-duration";
 const TIMELINE_LANES = [AgentTraceLane.INPUT, AgentTraceLane.MODEL, AgentTraceLane.TOOLS] as const;
 const TRACE_RECORD_TOOLTIP_DELAY_MS = 1_000;
 
-interface TraceTurnStart {
+interface TraceBoundaryMarker {
   index: number;
-  turn: number;
+  key: string;
+  title: string;
 }
 
 interface TraceTimelineConnection {
@@ -49,14 +50,26 @@ function normalizeRange(startIndex: number, endIndex: number): AgentTraceRange {
   };
 }
 
-function getTraceTurnStarts(records: readonly AgentTraceRecord[]): TraceTurnStart[] {
-  const indexByTurn = new Map<number, number>();
+function getTraceBoundaryMarkers(
+  records: readonly AgentTraceRecord[],
+  isSubAgent: boolean,
+): TraceBoundaryMarker[] {
+  const markers: TraceBoundaryMarker[] = [];
+  const seen = new Set<number>();
 
   for (const [index, record] of records.entries()) {
-    if (record.turn > 0 && !indexByTurn.has(record.turn)) indexByTurn.set(record.turn, index);
+    if (isSubAgent) {
+      if (record.turn > 0 && !seen.has(record.turn)) {
+        seen.add(record.turn);
+        markers.push({ index, key: `turn-${record.turn}`, title: `Turn ${record.turn}` });
+      }
+    } else if (record.runIndex > 0 && !seen.has(record.runIndex)) {
+      seen.add(record.runIndex);
+      markers.push({ index, key: `run-${record.runIndex}`, title: `Run #${record.runIndex}` });
+    }
   }
 
-  return Array.from(indexByTurn, ([turn, index]) => ({ index, turn }));
+  return markers;
 }
 
 function getApprovalToolConnections(
@@ -139,6 +152,7 @@ function TraceTimelineRecord({
 }
 
 export interface TraceTimelineProps {
+  isSubAgent: boolean;
   range: AgentTraceRange | null;
   records: readonly AgentTraceRecord[];
   selectedRecordId: string | null;
@@ -147,6 +161,7 @@ export interface TraceTimelineProps {
 }
 
 export const TraceTimeline = memo(function TraceTimeline({
+  isSubAgent,
   range,
   records,
   selectedRecordId,
@@ -254,7 +269,7 @@ export const TraceTimeline = memo(function TraceTimeline({
     onSelectRecord(record);
   };
 
-  const turnStarts = getTraceTurnStarts(records);
+  const boundaryMarkers = getTraceBoundaryMarkers(records, isSubAgent);
   const approvalToolConnections = getApprovalToolConnections(records);
   const timelineLabel =
     range !== null
@@ -312,13 +327,13 @@ export const TraceTimeline = memo(function TraceTimeline({
         ))}
       </section>
       <div className="pointer-events-none absolute inset-y-0 right-0 left-10 z-20">
-        {turnStarts.map(({ index, turn }) => (
+        {boundaryMarkers.map(({ index, key, title }) => (
           <span
             aria-hidden
             className="absolute inset-y-0 w-px bg-separator"
-            key={turn}
+            key={key}
             style={{ left: `${(index / records.length) * 100}%` }}
-            title={`Turn ${turn}`}
+            title={title}
           />
         ))}
       </div>

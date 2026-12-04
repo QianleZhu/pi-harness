@@ -59,6 +59,8 @@ export interface AgentTraceRecord {
   preview: string;
   raw: Readonly<Record<string, unknown>>;
   request?: number;
+  runIndex: number;
+  runStatus?: AgentTraceStatus;
   source: string;
   sourceEventSeq?: number;
   startMs: number;

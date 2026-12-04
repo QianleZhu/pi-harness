@@ -616,6 +616,7 @@ export class SubAgentTree {
           systemPrompt: agent.state.systemPrompt,
           thinkingLevel,
           tools: createRunToolSnapshot(registry, visibleTools()),
+          turnIndex: 0,
         },
         agentType: input.agentType,
         abortRequested: false,
@@ -688,11 +689,16 @@ export class SubAgentTree {
     if (event.type === "agent_start" || event.type === "agent_end") return;
     const execution = this.executions.get(executionId);
     if (execution === undefined) return;
+    if (event.type === "turn_start") {
+      execution.adapterContext.turnIndex = (execution.adapterContext.turnIndex ?? 0) + 1;
+    }
     const draft = adaptAgentEvent(event, execution.adapterContext);
     if (draft === null) return;
     const typeByRootType: Partial<
       Record<string, (typeof HarnessEventType)[keyof typeof HarnessEventType]>
     > = {
+      [HarnessEventType.TURN_STARTED]: HarnessEventType.SUBAGENT_TURN_STARTED,
+      [HarnessEventType.TURN_COMPLETED]: HarnessEventType.SUBAGENT_TURN_COMPLETED,
       [HarnessEventType.MESSAGE_STARTED]: HarnessEventType.SUBAGENT_MESSAGE_STARTED,
       [HarnessEventType.MESSAGE_DELTA]: HarnessEventType.SUBAGENT_MESSAGE_DELTA,
       [HarnessEventType.MESSAGE_COMPLETED]: HarnessEventType.SUBAGENT_MESSAGE_COMPLETED,

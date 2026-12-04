@@ -324,20 +324,29 @@ test("user message fork on first user message yields empty history with prefill"
   assert.equal(result.prefill?.hadAttachments, false);
 });
 
-test("assistant and run node forks extend cleanly to completed run boundary and reject tool-calling intermediate replies", () => {
+test("assistant, tool, and run node forks extend cleanly to completed run boundary or synthetically close mid-run cuts", () => {
   const source = buildTwoTurnEvents();
 
-  // 中间带 toolCall 的 assistant 回复（seq=7）应拒绝
-  assert.throws(
-    () =>
-      buildForkedSessionEvents(source, {
-        includeTargetEvent: true,
-        newSessionId: TARGET_SESSION_ID,
-        upToEventSeq: 7,
-      }),
-    (error: unknown) =>
-      error instanceof SessionForkError && error.code === SessionForkErrorCode.TARGET_UNSAFE,
-  );
+  // 选项 A：中间带 toolCall 的 assistant 回复（seq=7）也允许分叉，自动补齐该 Run 终态（由 pi-ai 兜底合成缺失 toolResult）
+  const fromToolCallAssistant = buildForkedSessionEvents(source, {
+    createEventId: createDeterministicIdFactory(),
+    includeTargetEvent: true,
+    newSessionId: TARGET_SESSION_ID,
+    upToEventSeq: 7,
+  });
+  assert.equal(fromToolCallAssistant.effectiveSourceEventSeq, 7);
+  assert.equal(fromToolCallAssistant.events.at(-1)?.type, HarnessEventType.RUN_COMPLETED);
+  assert.equal(fromToolCallAssistant.events.at(-1)?.runId, RUN_1);
+
+  // toolResult（seq=8）处分叉应保留工具结果并补齐该 Run 终态
+  const fromToolResult = buildForkedSessionEvents(source, {
+    createEventId: createDeterministicIdFactory(),
+    includeTargetEvent: true,
+    newSessionId: TARGET_SESSION_ID,
+    upToEventSeq: 8,
+  });
+  assert.equal(fromToolResult.effectiveSourceEventSeq, 8);
+  assert.equal(fromToolResult.events.at(-1)?.type, HarnessEventType.RUN_COMPLETED);
 
   // 第 1 轮最终 assistant 回复（seq=9）应顺带包含 seq=10 的 RUN_COMPLETED
   const fromAssistant = buildForkedSessionEvents(source, {
@@ -739,7 +748,8 @@ test("rejects empty session, internal user messages, missing targets, and expose
   const forkable = collectForkableEvents(withInternalAndActive);
   assert.deepEqual(forkable.get(1), { includeTargetEvent: true }); // RUN_1 start
   assert.deepEqual(forkable.get(4), { includeTargetEvent: false }); // User 1
-  assert.equal(forkable.has(7), false); // Assistant with toolCall
+  assert.deepEqual(forkable.get(7), { includeTargetEvent: true }); // Assistant with toolCall (Option A)
+  assert.deepEqual(forkable.get(8), { includeTargetEvent: true }); // ToolResult (Option A)
   assert.deepEqual(forkable.get(9), { includeTargetEvent: true }); // Final Assistant 1
   assert.deepEqual(forkable.get(10), { includeTargetEvent: true }); // RUN_1 end
   assert.equal(forkable.has(12), false); // Internal user message
@@ -747,15 +757,24 @@ test("rejects empty session, internal user messages, missing targets, and expose
   assert.deepEqual(forkable.get(14), { includeTargetEvent: true }); // RUN_3 end
 });
 
-test("rejects forks ending on toolResult (mid-run steer), errored/aborted assistant, orphan toolResult, or interleaved user", () => {
-  // 场景 A：同 Run 内在 toolResult 后立刻 steer 插入 user2，对 user2 分叉会导致前缀停在 toolResult 上
+test("option A allows mid-run steer, failed runs, and post-abort unclosed toolCall recovery, while rejecting orphan/duplicate toolResult", () => {
+  // 场景 A：同 Run 内在 toolResult 后 steer 插入 user2，允许对 user2 分叉（自动关闭 RUN_1）
   const steerAfterToolResult: HarnessEvent[] = [
     ...buildTwoTurnEvents().slice(0, 8), // run1 -> user1 -> asst(tc-1) -> toolResult(tc-1)
+    {
+      data: { turnIndex: 2 },
+      id: "steer-turn-start",
+      runId: RUN_1,
+      seq: 9,
+      sessionId: SOURCE_SESSION_ID,
+      timestamp: 1009,
+      type: HarnessEventType.TURN_STARTED,
+    },
     {
       data: makeUserMessage("插话改方向"),
       id: "steer-user",
       runId: RUN_1,
-      seq: 9,
+      seq: 10,
       sessionId: SOURCE_SESSION_ID,
       timestamp: 1009,
       type: HarnessEventType.MESSAGE_COMPLETED,
@@ -764,7 +783,7 @@ test("rejects forks ending on toolResult (mid-run steer), errored/aborted assist
       data: makeAssistantMessage("按新方向完成"),
       id: "steer-asst",
       runId: RUN_1,
-      seq: 10,
+      seq: 11,
       sessionId: SOURCE_SESSION_ID,
       timestamp: 1010,
       type: HarnessEventType.MESSAGE_COMPLETED,
@@ -773,44 +792,55 @@ test("rejects forks ending on toolResult (mid-run steer), errored/aborted assist
       data: {},
       id: "steer-end",
       runId: RUN_1,
-      seq: 11,
+      seq: 12,
       sessionId: SOURCE_SESSION_ID,
       timestamp: 1011,
       type: HarnessEventType.RUN_COMPLETED,
     },
   ];
-  assert.equal(collectForkableEvents(steerAfterToolResult).has(9), false);
-  assert.throws(
-    () =>
-      buildForkedSessionEvents(steerAfterToolResult, {
-        includeTargetEvent: false,
-        newSessionId: TARGET_SESSION_ID,
-        upToEventSeq: 9,
-      }),
-    (error: unknown) =>
-      error instanceof SessionForkError && error.code === SessionForkErrorCode.TARGET_UNSAFE,
+  assert.deepEqual(collectForkableEvents(steerAfterToolResult).get(10), {
+    includeTargetEvent: false,
+  });
+  const forkedSteer = buildForkedSessionEvents(steerAfterToolResult, {
+    createEventId: createDeterministicIdFactory(),
+    includeTargetEvent: false,
+    newSessionId: TARGET_SESSION_ID,
+    upToEventSeq: 10,
+  });
+  assert.equal(forkedSteer.prefill?.prompt, "插话改方向");
+  assert.equal(forkedSteer.events.at(-1)?.type, HarnessEventType.RUN_COMPLETED);
+  // 紧邻 steer user 的空 turn.started（seq=9）应一并裁掉
+  assert.equal(
+    forkedSteer.events.some((event) => event.type === HarnessEventType.TURN_STARTED),
+    false,
   );
-  // 但该 Run 最终正常结束后（seq=10/11）可以安全分叉
-  assert.equal(collectForkableEvents(steerAfterToolResult).has(10), true);
-  assert.equal(collectForkableEvents(steerAfterToolResult).has(11), true);
 
-  // 场景 B：Run 2 出错停在 stopReason="error" 的 assistant（pi-ai 回放会跳过它导致末尾变成 user）
-  const failedRun2: HarnessEvent[] = [
-    ...buildTwoTurnEvents().slice(0, 10),
+  // 场景 B：Run 1 在 toolCall 后直接被中止（无 toolResult），后续 Run 2 正常继续，以及 Run 3 失败
+  const abortedThenRecovered: HarnessEvent[] = [
+    ...buildTwoTurnEvents().slice(0, 7), // run1 -> user1 -> asst(tc-1)，故意缺 toolResult
+    {
+      data: { code: "RUN_ABORTED", message: "Agent run was aborted" },
+      id: "r1-abort",
+      runId: RUN_1,
+      seq: 8,
+      sessionId: SOURCE_SESSION_ID,
+      timestamp: 1008,
+      type: HarnessEventType.RUN_ABORTED,
+    },
     {
       data: { modelId: "m", providerId: "p" },
       id: "r2-s",
       runId: RUN_2,
-      seq: 11,
+      seq: 9,
       sessionId: SOURCE_SESSION_ID,
       timestamp: 2001,
       type: HarnessEventType.RUN_STARTED,
     },
     {
-      data: makeUserMessage("第二轮失败提问"),
+      data: makeUserMessage("继续"),
       id: "r2-u",
       runId: RUN_2,
-      seq: 12,
+      seq: 10,
       sessionId: SOURCE_SESSION_ID,
       timestamp: 2002,
       type: HarnessEventType.MESSAGE_COMPLETED,
@@ -824,7 +854,7 @@ test("rejects forks ending on toolResult (mid-run steer), errored/aborted assist
       },
       id: "r2-a-err",
       runId: RUN_2,
-      seq: 13,
+      seq: 11,
       sessionId: SOURCE_SESSION_ID,
       timestamp: 2003,
       type: HarnessEventType.MESSAGE_COMPLETED,
@@ -833,37 +863,25 @@ test("rejects forks ending on toolResult (mid-run steer), errored/aborted assist
       data: { code: "RUN_FAILED", message: "Agent run failed" },
       id: "r2-fail",
       runId: RUN_2,
-      seq: 14,
+      seq: 12,
       sessionId: SOURCE_SESSION_ID,
       timestamp: 2004,
       type: HarnessEventType.RUN_FAILED,
     },
   ];
-  const failedForkable = collectForkableEvents(failedRun2);
-  // Run 2 的 user 消息（seq=12）可以改词重发（前缀是健康的 Run 1 结尾）
-  assert.deepEqual(failedForkable.get(12), { includeTargetEvent: false });
-  // Run 2 的错误回复（seq=13）、RUN_FAILED（seq=14）、RUN_STARTED（seq=11）均不允许向后分叉
-  assert.equal(failedForkable.has(11), false);
-  assert.equal(failedForkable.has(13), false);
-  assert.equal(failedForkable.has(14), false);
+  const recoveredForkable = collectForkableEvents(abortedThenRecovered);
+  assert.deepEqual(recoveredForkable.get(8), { includeTargetEvent: true }); // RUN_1 aborted
+  assert.deepEqual(recoveredForkable.get(9), { includeTargetEvent: true }); // RUN_2 start
+  assert.deepEqual(recoveredForkable.get(10), { includeTargetEvent: false }); // RUN_2 user
+  assert.deepEqual(recoveredForkable.get(11), { includeTargetEvent: true }); // RUN_2 error assistant
+  assert.deepEqual(recoveredForkable.get(12), { includeTargetEvent: true }); // RUN_2 failed
 
-  const retryFromFailedUser = buildForkedSessionEvents(failedRun2, {
+  const wholeFork = buildForkedSessionEvents(abortedThenRecovered, {
     createEventId: createDeterministicIdFactory(),
-    includeTargetEvent: false,
     newSessionId: TARGET_SESSION_ID,
-    upToEventSeq: 12,
   });
-  assert.equal(retryFromFailedUser.prefill?.prompt, "第二轮失败提问");
-  assert.deepEqual(retryFromFailedUser.includedRunIds, [RUN_1]);
-
-  assert.throws(
-    () =>
-      buildForkedSessionEvents(failedRun2, {
-        newSessionId: TARGET_SESSION_ID,
-      }),
-    (error: unknown) =>
-      error instanceof SessionForkError && error.code === SessionForkErrorCode.TARGET_UNSAFE,
-  );
+  assert.deepEqual(wholeFork.includedRunIds, [RUN_1, RUN_2]);
+  assert.equal(wholeFork.effectiveSourceEventSeq, 12);
 
   // 场景 C：孤儿 toolResult（无前置 toolCall）必须拒绝
   const orphanToolResult: HarnessEvent[] = [
@@ -896,9 +914,42 @@ test("rejects forks ending on toolResult (mid-run steer), errored/aborted assist
       type: HarnessEventType.RUN_COMPLETED,
     },
   ];
+  assert.equal(collectForkableEvents(orphanToolResult).has(6), false);
   assert.throws(
     () =>
       buildForkedSessionEvents(orphanToolResult, {
+        newSessionId: TARGET_SESSION_ID,
+      }),
+    (error: unknown) =>
+      error instanceof SessionForkError && error.code === SessionForkErrorCode.TARGET_UNSAFE,
+  );
+
+  // 场景 D：同一 toolCallId 重复 toolResult 必须拒绝
+  const duplicateToolResult: HarnessEvent[] = [
+    ...buildTwoTurnEvents().slice(0, 8), // tc-1 已有 1 条 toolResult
+    {
+      data: makeToolResultMessage("tc-1", "read_file"),
+      id: "dup-tr",
+      runId: RUN_1,
+      seq: 9,
+      sessionId: SOURCE_SESSION_ID,
+      timestamp: 1009,
+      type: HarnessEventType.MESSAGE_COMPLETED,
+    },
+    {
+      data: {},
+      id: "dup-end",
+      runId: RUN_1,
+      seq: 10,
+      sessionId: SOURCE_SESSION_ID,
+      timestamp: 1010,
+      type: HarnessEventType.RUN_COMPLETED,
+    },
+  ];
+  assert.equal(collectForkableEvents(duplicateToolResult).has(9), false);
+  assert.throws(
+    () =>
+      buildForkedSessionEvents(duplicateToolResult, {
         newSessionId: TARGET_SESSION_ID,
       }),
     (error: unknown) =>

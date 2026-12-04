@@ -119,15 +119,21 @@ export const TraceDetailPanel = memo(function TraceDetailPanel({
         <span className="min-w-0 flex-1 truncate text-xs font-medium">
           {isRequestSelected ? `Request #${record.request ?? "—"}` : record.label}
         </span>
-        {!isSubAgent ? (
-          <span className="shrink-0 text-[11px] text-muted">
-            {record.turn > 0
+        <span className="shrink-0 text-[11px] tabular-nums text-muted">
+          {!isSubAgent
+            ? record.runIndex > 0
+              ? record.turn > 0
+                ? isRequestSelected
+                  ? `Run #${record.runIndex} · Turn ${record.turn}`
+                  : `Run #${record.runIndex} · Turn ${record.turn} · Step ${step}`
+                : `Run #${record.runIndex}`
+              : "Session 事件"
+            : record.turn > 0
               ? isRequestSelected
                 ? `Turn ${record.turn}`
                 : `Turn ${record.turn} · Step ${step}`
-              : "Session 事件"}
-          </span>
-        ) : null}
+              : "子 Agent 事件"}
+        </span>
         {!isSubAgent && canFork && onFork ? (
           <Tooltip delay={0}>
             <Button

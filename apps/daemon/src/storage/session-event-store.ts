@@ -20,7 +20,11 @@ import {
   isRunToolsLoadedData,
   isSubAgentStartedData,
   isSubAgentTerminalData,
+  isSubAgentTurnCompletedData,
+  isSubAgentTurnStartedData,
   isTodoUpdatedData,
+  isTurnCompletedData,
+  isTurnStartedData,
   type PlanUpdatedData,
   type SessionId,
   selectActiveSessionEvents,
@@ -145,6 +149,24 @@ function parseHarnessEvent(value: unknown, expectedSessionId: SessionId): Harnes
   }
   if (event.type === HarnessEventType.INPUT_EXPIRED && !isInputExpiredData(event.data)) {
     throw new Error("Session input expiration event is invalid");
+  }
+  if (event.type === HarnessEventType.TURN_STARTED && !isTurnStartedData(event.data)) {
+    throw new Error("Session turn start event is invalid");
+  }
+  if (event.type === HarnessEventType.TURN_COMPLETED && !isTurnCompletedData(event.data)) {
+    throw new Error("Session turn completion event is invalid");
+  }
+  if (
+    event.type === HarnessEventType.SUBAGENT_TURN_STARTED &&
+    !isSubAgentTurnStartedData(event.data)
+  ) {
+    throw new Error("Session subagent turn start event is invalid");
+  }
+  if (
+    event.type === HarnessEventType.SUBAGENT_TURN_COMPLETED &&
+    !isSubAgentTurnCompletedData(event.data)
+  ) {
+    throw new Error("Session subagent turn completion event is invalid");
   }
   if (event.type === HarnessEventType.SUBAGENT_STARTED && !isSubAgentStartedData(event.data)) {
     throw new Error("Session subagent start event is invalid");

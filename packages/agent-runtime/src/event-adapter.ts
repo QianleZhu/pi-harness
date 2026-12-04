@@ -12,6 +12,8 @@ import {
   type ToolCompletedData,
   type ToolStartedData,
   type ToolUpdatedData,
+  type TurnCompletedData,
+  type TurnStartedData,
 } from "./harness-event.js";
 import type { RunMode } from "./user-input.js";
 import { stripAutoFollowUpMarker } from "./utils/auto-follow-up.js";
@@ -50,6 +52,7 @@ export interface AgentEventAdapterContext {
   systemPrompt: string;
   thinkingLevel: RunStartedData["thinkingLevel"];
   tools: readonly RunToolDefinition[];
+  turnIndex?: number;
 }
 
 // 检查agent运行的最后一条消息，判断run最终是成功、失败还是被中止，并返回HarnessEventDraft
@@ -138,6 +141,8 @@ function adaptMessageDelta(event: Extract<AgentEvent, { type: "message_update" }
 | Pi 原始事件 | 项目事件 |
 |---|---|
 | `agent_start` | `run.started` |
+| `turn_start` | `turn.started` |
+| `turn_end` | `turn.completed` |
 | `message_start` | `message.started` |
 | `message_update` | `message.delta` |
 | `message_end` | `message.completed` |
@@ -209,7 +214,25 @@ export function adaptAgentEvent(
         type: event.isError ? HarnessEventType.TOOL_FAILED : HarnessEventType.TOOL_COMPLETED,
       };
     case "turn_start":
-    case "turn_end":
-      return null;
+      return {
+        data: {
+          turnIndex: Math.max(1, context.turnIndex ?? 1),
+        } satisfies TurnStartedData,
+        type: HarnessEventType.TURN_STARTED,
+      };
+    case "turn_end": {
+      const stopReason =
+        event.message.role === "assistant" && typeof event.message.stopReason === "string"
+          ? event.message.stopReason
+          : undefined;
+      return {
+        data: {
+          ...(stopReason === undefined ? {} : { stopReason }),
+          toolResultCount: event.toolResults.length,
+          turnIndex: Math.max(1, context.turnIndex ?? 1),
+        } satisfies TurnCompletedData,
+        type: HarnessEventType.TURN_COMPLETED,
+      };
+    }
   }
 }

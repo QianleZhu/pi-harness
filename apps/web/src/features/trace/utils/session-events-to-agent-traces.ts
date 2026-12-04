@@ -5,6 +5,7 @@ import {
   isApprovalGranted,
   isContextCompactedData,
   isMessageBranchStartedData,
+  isTurnStartedData,
   type RunContextData,
 } from "@pi-harness/agent-runtime/harness-event";
 import { BusySubmitBehavior, isHarnessUserMessage } from "@pi-harness/agent-runtime/user-input";
@@ -102,10 +103,24 @@ function readNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
+function recordSortPriority(record: AgentTraceRecord): number {
+  if (record.source === HarnessEventType.RUN_STARTED) {
+    if (record.kind === AgentTraceRecordKind.RUN) return 0;
+    if (record.kind === AgentTraceRecordKind.SYSTEM) return 1;
+    if (record.kind === AgentTraceRecordKind.CONTEXT) return 2;
+  }
+  return 3;
+}
+
 function compareRecords(left: AgentTraceRecord, right: AgentTraceRecord): number {
   const leftSeq = typeof left.raw.seq === "number" ? left.raw.seq : Number.MAX_SAFE_INTEGER;
   const rightSeq = typeof right.raw.seq === "number" ? right.raw.seq : Number.MAX_SAFE_INTEGER;
-  return left.startMs - right.startMs || leftSeq - rightSeq || left.id.localeCompare(right.id);
+  return (
+    left.startMs - right.startMs ||
+    leftSeq - rightSeq ||
+    recordSortPriority(left) - recordSortPriority(right) ||
+    left.id.localeCompare(right.id)
+  );
 }
 
 function readUsage(value: unknown): AgentTraceTokenUsage | undefined {
@@ -251,23 +266,49 @@ function createTrace(
   const approvalStarts = new Map<string, PendingEvent>();
   const approvalRequestsByToolCallId = new Map<string, HarnessEvent>();
   const approvalResolutionsByToolCallId = new Map<string, HarnessEvent>();
+  const hasNativeTurnEvents = runEvents.some(
+    (event) => event.type === HarnessEventType.TURN_STARTED,
+  );
+  const toolResultSeqByCallId = new Map<string, number>();
+  for (const event of runEvents) {
+    if (
+      event.type === HarnessEventType.MESSAGE_COMPLETED &&
+      isPlainObject(event.data) &&
+      event.data.role === "toolResult" &&
+      typeof event.data.toolCallId === "string"
+    ) {
+      toolResultSeqByCallId.set(event.data.toolCallId, event.seq);
+    }
+  }
   let currentTurn = 0;
   let userMessageCount = 0;
 
   for (const event of runEvents) {
+    if (event.type === HarnessEventType.TURN_STARTED && isTurnStartedData(event.data)) {
+      currentTurn = event.data.turnIndex;
+      continue;
+    }
+
     if (event.type === HarnessEventType.CONTEXT_USAGE_SNAPSHOT) {
-      const requestIndex =
-        isPlainObject(event.data) && Number.isInteger(event.data.requestIndex)
-          ? event.data.requestIndex
-          : currentTurn + 1;
-      currentTurn = Math.max(1, requestIndex);
-      modelStarts.push({ event, turn: currentTurn });
+      if (!hasNativeTurnEvents) {
+        const requestIndex =
+          isPlainObject(event.data) && Number.isInteger(event.data.requestIndex)
+            ? event.data.requestIndex
+            : currentTurn + 1;
+        currentTurn = Math.max(1, requestIndex);
+      }
+      modelStarts.push({ event, turn: Math.max(1, currentTurn) });
       continue;
     }
 
     if (event.type === HarnessEventType.MESSAGE_STARTED) {
       if (isHarnessUserMessage(event.data)) {
-        userStarts.push({ event, turn: Math.max(1, currentTurn + 1) });
+        const turn = hasNativeTurnEvents
+          ? Math.max(1, currentTurn)
+          : currentTurn === 0
+            ? 1
+            : currentTurn + 1;
+        userStarts.push({ event, turn });
       } else if (isPlainObject(event.data) && event.data.role === "assistant") {
         modelMessageStarts.push(event);
       }
@@ -277,9 +318,14 @@ function createTrace(
     if (event.type === HarnessEventType.MESSAGE_COMPLETED && isPlainObject(event.data)) {
       if (event.data.role === "user") {
         if (!isHarnessUserMessage(event.data)) continue;
+        const fallbackTurn = hasNativeTurnEvents
+          ? Math.max(1, currentTurn)
+          : currentTurn === 0
+            ? 1
+            : currentTurn + 1;
         const pending = userStarts.shift() ?? {
           event,
-          turn: Math.max(1, currentTurn + 1),
+          turn: fallbackTurn,
         };
         const message = event.data.displayText.trim();
         const preview = clip(message);
@@ -315,6 +361,7 @@ function createTrace(
             seq: event.seq,
             source: { kind: "user" },
           },
+          runIndex: 1,
           source: "message.started → message.completed",
           sourceEventSeq: event.seq,
           startMs: eventOffset(pending.event, started.timestamp),
@@ -382,6 +429,7 @@ function createTrace(
             seq: event.seq,
             toolCallCount,
           },
+          runIndex: 1,
           source: "context.usage_snapshot → message.completed",
           sourceEventSeq: event.seq,
           startMs: eventOffset(pending.event, started.timestamp),
@@ -466,9 +514,11 @@ function createTrace(
           ...(parentAssistantRecordId ? { parentAssistantRecordId } : {}),
           ...(toolDefinition ? { toolDefinition } : {}),
         },
+        runIndex: 1,
         source: approvalResolution
           ? `approval.resolved → ${event.type}`
           : `tool.started → ${event.type}`,
+        sourceEventSeq: toolResultSeqByCallId.get(identity.toolCallId) ?? event.seq,
         startMs: Math.max(0, timelineStartedAt - started.timestamp),
         status: isFailed ? AgentTraceStatus.FAILED : AgentTraceStatus.COMPLETED,
         summary: isApprovalBlocked
@@ -542,6 +592,7 @@ function createTrace(
           toolCallId: identity.toolCallId,
           toolName: identity.toolName,
         },
+        runIndex: 1,
         source: request ? "approval.requested → approval.resolved" : "approval.resolved",
         startMs: eventOffset(pending.event, started.timestamp),
         status: isExpired ? AgentTraceStatus.FAILED : AgentTraceStatus.COMPLETED,
@@ -553,7 +604,8 @@ function createTrace(
     }
 
     if (event.type === HarnessEventType.CONTEXT_COMPACTION_STARTED) {
-      compactionStarts.push({ event, turn: Math.max(1, currentTurn + 1) });
+      const turn = hasNativeTurnEvents ? Math.max(1, currentTurn) : Math.max(1, currentTurn + 1);
+      compactionStarts.push({ event, turn });
       continue;
     }
 
@@ -586,6 +638,7 @@ function createTrace(
               seq: event.seq,
             }
           : { eventId: event.id, seq: event.seq },
+        runIndex: 1,
         source: "context.compaction_started → context.compacted",
         startMs: eventOffset(pending.event, started.timestamp),
         status: AgentTraceStatus.COMPLETED,
@@ -624,6 +677,7 @@ function createTrace(
         seq: pending.event.seq,
         toolCallCount: 0,
       },
+      runIndex: 1,
       source: "context.usage_snapshot",
       startMs: eventOffset(pending.event, started.timestamp),
       status: terminal ? pendingStatus : AgentTraceStatus.RUNNING,
@@ -662,6 +716,7 @@ function createTrace(
         ...(parentAssistantRecordId ? { parentAssistantRecordId } : {}),
         ...(toolDefinition ? { toolDefinition } : {}),
       },
+      runIndex: 1,
       source: "tool.started",
       startMs: eventOffset(pending.event, started.timestamp),
       status: terminal ? pendingStatus : AgentTraceStatus.RUNNING,
@@ -694,6 +749,7 @@ function createTrace(
         toolCallId: identity.toolCallId,
         toolName: identity.toolName,
       },
+      runIndex: 1,
       source: "approval.requested",
       startMs: eventOffset(pending.event, started.timestamp),
       status: terminal ? pendingStatus : AgentTraceStatus.RUNNING,
@@ -711,6 +767,7 @@ function createTrace(
       lane: AgentTraceLane.MODEL,
       preview: "正在压缩上下文",
       raw: { eventId: pending.event.id, seq: pending.event.seq },
+      runIndex: 1,
       source: "context.compaction_started",
       startMs: eventOffset(pending.event, started.timestamp),
       status: terminal ? pendingStatus : AgentTraceStatus.RUNNING,
@@ -797,12 +854,43 @@ export function sessionEventsToAgentTraces(
   let recordedSystemTools: AgentTraceToolDefinition[] = [];
   let systemRecordCount = 0;
 
-  for (const trace of runTraces) {
+  for (const [traceArrayIndex, trace] of runTraces.entries()) {
+    const runIndex = traceArrayIndex + 1;
     const runEvents = byRunId.get(trace.traceId) ?? [];
     const runStarted = runEvents.find((event) => event.type === HarnessEventType.RUN_STARTED);
     const runOffset = timelineOffset;
     if (runStarted) {
       const data = isPlainObject(runStarted.data) ? runStarted.data : {};
+      const modelLabel = typeof data.modelId === "string" ? data.modelId : "未知模型";
+      const providerLabel = typeof data.providerId === "string" ? data.providerId : undefined;
+      records.push({
+        durationMs: 0,
+        id: `${runStarted.id}:run-started`,
+        kind: AgentTraceRecordKind.RUN,
+        label: `Run #${runIndex} 开始`,
+        lane: AgentTraceLane.INPUT,
+        preview: providerLabel ? `${modelLabel} · ${providerLabel}` : modelLabel,
+        raw: {
+          eventId: runStarted.id,
+          maxTokens: data.maxTokens,
+          mode: data.mode,
+          modelId: data.modelId,
+          providerId: data.providerId,
+          runId: trace.traceId,
+          runIndex,
+          seq: runStarted.seq,
+          thinkingLevel: data.thinkingLevel,
+        },
+        runIndex,
+        runStatus: trace.status,
+        source: HarnessEventType.RUN_STARTED,
+        sourceEventSeq: runStarted.seq,
+        startMs: runOffset,
+        status: trace.status,
+        summary: `Run #${runIndex} 已启动（${modelLabel}）。`,
+        turn: 0,
+      });
+
       const systemPrompt = typeof data.systemPrompt === "string" ? data.systemPrompt : "";
       const contexts = readRunContexts(data.contexts);
       const tools = readToolDefinitions(data.tools);
@@ -822,16 +910,19 @@ export function sessionEventsToAgentTraces(
           kind: AgentTraceRecordKind.SYSTEM,
           label: isInitial ? "Initial System Prompt" : "System Prompt Updated",
           lane: AgentTraceLane.INPUT,
-          preview: `${tools.length} 个工具 · ${typeof data.modelId === "string" ? data.modelId : "未知模型"}`,
+          preview: `${tools.length} 个工具 · ${modelLabel}`,
           raw: {
             eventId: runStarted.id,
             modelId: data.modelId,
             providerId: data.providerId,
             runId: trace.traceId,
+            runIndex,
             seq: runStarted.seq,
             systemPrompt,
             tools,
           },
+          runIndex,
+          runStatus: trace.status,
           source: HarnessEventType.RUN_STARTED,
           startMs: runOffset,
           status: AgentTraceStatus.COMPLETED,
@@ -876,8 +967,11 @@ export function sessionEventsToAgentTraces(
               contextType: context.type,
               eventId: runStarted.id,
               runId: trace.traceId,
+              runIndex,
               seq: runStarted.seq,
             },
+            runIndex,
+            runStatus: trace.status,
             source: HarnessEventType.RUN_STARTED,
             startMs: runOffset,
             status: AgentTraceStatus.COMPLETED,
@@ -903,8 +997,11 @@ export function sessionEventsToAgentTraces(
               contextType: type,
               eventId: runStarted.id,
               runId: trace.traceId,
+              runIndex,
               seq: runStarted.seq,
             },
+            runIndex,
+            runStatus: trace.status,
             source: HarnessEventType.RUN_STARTED,
             startMs: runOffset,
             status: AgentTraceStatus.COMPLETED,
@@ -939,10 +1036,13 @@ export function sessionEventsToAgentTraces(
             modelId: startData.modelId,
             providerId: startData.providerId,
             runId: trace.traceId,
+            runIndex,
             seq: event.seq,
             systemPrompt,
             tools: [...tools],
           },
+          runIndex,
+          runStatus: trace.status,
           source: HarnessEventType.RUN_TOOLS_LOADED,
           startMs: runOffset + eventOffset(event, runStarted.timestamp),
           status: AgentTraceStatus.COMPLETED,
@@ -963,10 +1063,10 @@ export function sessionEventsToAgentTraces(
       const data = isPlainObject(runTerminal.data) ? runTerminal.data : {};
       const label =
         runTerminal.type === HarnessEventType.RUN_FAILED
-          ? "回复生成失败"
+          ? `Run #${runIndex} 失败`
           : runTerminal.type === HarnessEventType.RUN_ABORTED
-            ? "回复已中止"
-            : "运行完成";
+            ? `Run #${runIndex} 已中止`
+            : `Run #${runIndex} 完成`;
       const errorCode = readRunErrorCode(runTerminal);
       records.push({
         durationMs: 0,
@@ -981,8 +1081,11 @@ export function sessionEventsToAgentTraces(
           eventId: runTerminal.id,
           message: data.message,
           runId: trace.traceId,
+          runIndex,
           seq: runTerminal.seq,
         },
+        runIndex,
+        runStatus: trace.status,
         source: runTerminal.type,
         sourceEventSeq: runTerminal.seq,
         startMs: runOffset + trace.durationMs,
@@ -995,7 +1098,9 @@ export function sessionEventsToAgentTraces(
     records.push(
       ...trace.records.map((record) => ({
         ...record,
-        raw: { ...record.raw, runId: trace.traceId },
+        raw: { ...record.raw, runId: trace.traceId, runIndex },
+        runIndex,
+        runStatus: trace.status,
         startMs: record.startMs + runOffset,
       })),
     );
@@ -1025,6 +1130,7 @@ export function sessionEventsToAgentTraces(
         seq: event.seq,
         sourceEventId,
       },
+      runIndex: 0,
       source: HarnessEventType.MESSAGE_BRANCH_STARTED,
       startMs: runTraces.reduce(
         (offset, trace) => offset + (trace.startedAt < event.timestamp ? trace.durationMs : 0),
@@ -1037,37 +1143,9 @@ export function sessionEventsToAgentTraces(
   }
 
   records.sort(compareRecords);
-  let currentTurn = 0;
   let currentRequest = 0;
   let cumulativeRequestUsage = EMPTY_USAGE;
-  let activeRunId: string | null = null;
-  let hasActiveRunTurn = false;
-  let pendingRunContexts: AgentTraceRecord[] = [];
   for (const record of records) {
-    const runId = typeof record.raw.runId === "string" ? record.raw.runId : null;
-    if (runId !== null && runId !== activeRunId) {
-      activeRunId = runId;
-      hasActiveRunTurn = false;
-      pendingRunContexts = [];
-    }
-    if (record.source === HarnessEventType.RUN_STARTED) {
-      if (record.kind === AgentTraceRecordKind.CONTEXT) pendingRunContexts.push(record);
-      record.turn = 0;
-      continue;
-    }
-    const isUserMessage =
-      record.kind === AgentTraceRecordKind.USER &&
-      record.source === "message.started → message.completed";
-    if (isUserMessage) {
-      currentTurn += 1;
-      hasActiveRunTurn = true;
-      for (const context of pendingRunContexts) context.turn = currentTurn;
-      pendingRunContexts = [];
-    }
-    record.turn =
-      record.source === HarnessEventType.MESSAGE_BRANCH_STARTED || !hasActiveRunTurn
-        ? 0
-        : currentTurn;
     if (record.kind === AgentTraceRecordKind.ASSISTANT) {
       record.request = ++currentRequest;
       cumulativeRequestUsage = addUsage(cumulativeRequestUsage, record.tokenUsage);
@@ -1096,6 +1174,8 @@ export function sessionEventsToAgentTraces(
 }
 
 const SUB_AGENT_EVENT_TYPES: Partial<Record<string, HarnessEventType>> = {
+  [HarnessEventType.SUBAGENT_TURN_STARTED]: HarnessEventType.TURN_STARTED,
+  [HarnessEventType.SUBAGENT_TURN_COMPLETED]: HarnessEventType.TURN_COMPLETED,
   [HarnessEventType.SUBAGENT_TOOLS_LOADED]: HarnessEventType.RUN_TOOLS_LOADED,
   [HarnessEventType.SUBAGENT_CONTEXT_USAGE_SNAPSHOT]: HarnessEventType.CONTEXT_USAGE_SNAPSHOT,
   [HarnessEventType.SUBAGENT_CONTEXT_COMPACTED]: HarnessEventType.CONTEXT_COMPACTED,
@@ -1285,36 +1365,44 @@ export function sessionEventsToSubAgentTraces(
         .filter((event) => event.type === HarnessEventType.SUBAGENT_TOOL_SKIPPED)
         .map((event) => [event.id, event]),
     );
-    const records: AgentTraceRecord[] = projected.records.map((record) => {
-      if (record.id === terminal?.id && record.kind === AgentTraceRecordKind.RUN) {
-        return {
-          ...record,
-          label:
-            terminal.type === HarnessEventType.SUBAGENT_COMPLETED
-              ? "子 Agent 已完成"
-              : terminal.type === HarnessEventType.SUBAGENT_FAILED
-                ? "子 Agent 失败"
-                : "子 Agent 已中止",
-          source: terminal.type,
-          raw: {
-            ...record.raw,
-            ...(finalText.trim() ? { message: finalText } : {}),
-            terminal: terminal.data,
-          },
-        };
-      }
-      const skipped = skippedEvents.get(String(record.raw.eventId));
-      if (record.kind === AgentTraceRecordKind.TOOL && skipped) {
-        return {
-          ...record,
-          label: "跳过工具",
-          source: HarnessEventType.SUBAGENT_TOOL_SKIPPED,
-          status: AgentTraceStatus.ABORTED,
-          raw: { ...record.raw, skipped: skipped.data },
-        };
-      }
-      return record;
-    });
+    const records: AgentTraceRecord[] = projected.records
+      .filter(
+        (record) =>
+          !(
+            record.kind === AgentTraceRecordKind.RUN &&
+            record.source === HarnessEventType.RUN_STARTED
+          ),
+      )
+      .map((record) => {
+        if (record.id === terminal?.id && record.kind === AgentTraceRecordKind.RUN) {
+          return {
+            ...record,
+            label:
+              terminal.type === HarnessEventType.SUBAGENT_COMPLETED
+                ? "子 Agent 已完成"
+                : terminal.type === HarnessEventType.SUBAGENT_FAILED
+                  ? "子 Agent 失败"
+                  : "子 Agent 已中止",
+            source: terminal.type,
+            raw: {
+              ...record.raw,
+              ...(finalText.trim() ? { message: finalText } : {}),
+              terminal: terminal.data,
+            },
+          };
+        }
+        const skipped = skippedEvents.get(String(record.raw.eventId));
+        if (record.kind === AgentTraceRecordKind.TOOL && skipped) {
+          return {
+            ...record,
+            label: "跳过工具",
+            source: HarnessEventType.SUBAGENT_TOOL_SKIPPED,
+            status: AgentTraceStatus.ABORTED,
+            raw: { ...record.raw, skipped: skipped.data },
+          };
+        }
+        return record;
+      });
     for (const event of extraEvents) {
       const data = isPlainObject(event.data) ? event.data : {};
       const preview =
@@ -1333,6 +1421,7 @@ export function sessionEventsToSubAgentTraces(
         lane: AgentTraceLane.INPUT,
         preview,
         raw: { data: event.data, eventId: event.id, seq: event.seq, runId: executionId },
+        runIndex: 1,
         source: event.type,
         startMs: eventOffset(event, started.timestamp),
         status:
@@ -1345,7 +1434,6 @@ export function sessionEventsToSubAgentTraces(
       });
     }
     records.sort(compareRecords);
-    for (const record of records) record.turn = 0;
     const trace: SubAgentTraceSession = {
       ...projected,
       executionId,

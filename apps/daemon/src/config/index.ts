@@ -1,5 +1,7 @@
+import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { isPathWithin } from "@pi-harness/policy";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 
@@ -31,6 +33,7 @@ const EnvironmentSchema = Type.Object({
   PI_HARNESS_WEB_SEARCH_URL: Type.Optional(Type.String({ minLength: 1 })),
   PI_HARNESS_WEB_DIST_PATH: Type.Optional(Type.String({ minLength: 1 })),
   PI_HARNESS_WEB_URL: Type.Optional(Type.String({ minLength: 1 })),
+  PI_HARNESS_WORKTREES_PATH: Type.Optional(Type.String({ minLength: 1 })),
 });
 
 type HarnessEnvironment = Static<typeof EnvironmentSchema>;
@@ -60,10 +63,12 @@ export interface HarnessConfig {
   webDistPath: string | null;
   sessionsPath: string;
   sandboxCredentialsPath: string;
+  schedulerRoot: string;
   skillCredentialsPath: string;
   skillGatewayUrl: string;
   skillOAuthClients: Readonly<Record<string, SkillOAuthClientConfig>>;
   webUrl: string;
+  worktreesRoot: string;
 }
 
 function parsePort(value: string | undefined): number {
@@ -145,6 +150,72 @@ function resolveSkillOAuthClients(
   return clients;
 }
 
+function canonicalizePathSync(targetPath: string): string {
+  let current = resolve(targetPath);
+  const missingSegments: string[] = [];
+
+  while (true) {
+    try {
+      const canonical = realpathSync(current);
+      return resolve(canonical, ...missingSegments.reverse());
+    } catch (error: unknown) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
+        throw new Error("PI_HARNESS_WORKTREES_PATH cannot be resolved", { cause: error });
+      }
+
+      try {
+        if (lstatSync(current).isSymbolicLink()) {
+          throw new Error("PI_HARNESS_WORKTREES_PATH must not point through a dangling symlink");
+        }
+      } catch (lstatError: unknown) {
+        if (
+          !(lstatError instanceof Error) ||
+          !("code" in lstatError) ||
+          lstatError.code !== "ENOENT"
+        ) {
+          throw lstatError;
+        }
+      }
+
+      const parent = dirname(current);
+      if (parent === current) {
+        return resolve(current, ...missingSegments.reverse());
+      }
+      missingSegments.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+function resolveWorktreesRoot(globalRoot: string, configuredPath: string | undefined): string {
+  const trimmedPath = configuredPath?.trim();
+  if (configuredPath !== undefined && !trimmedPath) {
+    throw new Error("PI_HARNESS_WORKTREES_PATH must not be empty");
+  }
+  const resolvedGlobalRoot = resolve(globalRoot);
+  const resolvedWorktreesRoot =
+    trimmedPath === undefined
+      ? resolve(resolvedGlobalRoot, "..", ".pi-harness-worktrees")
+      : resolve(trimmedPath);
+
+  // globalRoot 始终处于 protectedPaths 内；worktreesRoot 必须在外部，避免放松安全边界或阻塞 worktree 写入。
+  if (isPathWithin(resolvedGlobalRoot, resolvedWorktreesRoot)) {
+    throw new Error(
+      "PI_HARNESS_WORKTREES_PATH must not be equal to or inside the PI Harness global data directory",
+    );
+  }
+
+  const canonicalGlobalRoot = canonicalizePathSync(resolvedGlobalRoot);
+  const canonicalWorktreesRoot = canonicalizePathSync(resolvedWorktreesRoot);
+  if (isPathWithin(canonicalGlobalRoot, canonicalWorktreesRoot)) {
+    throw new Error(
+      "PI_HARNESS_WORKTREES_PATH must not resolve to or inside the PI Harness global data directory",
+    );
+  }
+
+  return resolvedWorktreesRoot;
+}
+
 /** 加载 daemon 专用配置，OAuth 密钥不会传递到 Web。 */
 export function loadHarnessConfig(input: NodeJS.ProcessEnv = process.env): HarnessConfig {
   if (!Value.Check(EnvironmentSchema, input)) {
@@ -168,6 +239,8 @@ export function loadHarnessConfig(input: NodeJS.ProcessEnv = process.env): Harne
   const databasePath =
     env.PI_HARNESS_DATABASE_PATH ?? join(homedir(), ".pi-harness", "harness.sqlite");
   const globalRoot = dirname(databasePath);
+  const schedulerRoot = join(globalRoot, "scheduler");
+  const worktreesRoot = resolveWorktreesRoot(globalRoot, env.PI_HARNESS_WORKTREES_PATH);
   return {
     allowedCommandPrefixesPath: join(globalRoot, "allowed-command-prefixes.json"),
     credentialsPath: join(globalRoot, "credentials.json"),
@@ -178,6 +251,7 @@ export function loadHarnessConfig(input: NodeJS.ProcessEnv = process.env): Harne
     host: env.PI_HARNESS_HOST ?? DEFAULT_HOST,
     logLevel: env.PI_HARNESS_LOG_LEVEL ?? "info",
     sandboxCredentialsPath: join(globalRoot, "sandbox-credentials.json"),
+    schedulerRoot,
     port,
     webSearchUrl: parseLoopbackUrl(
       "PI_HARNESS_WEB_SEARCH_URL",
@@ -190,5 +264,6 @@ export function loadHarnessConfig(input: NodeJS.ProcessEnv = process.env): Harne
     skillGatewayUrl,
     skillOAuthClients: resolveSkillOAuthClients(env),
     webUrl: parseLoopbackUrl("PI_HARNESS_WEB_URL", env.PI_HARNESS_WEB_URL ?? DEFAULT_WEB_URL),
+    worktreesRoot,
   };
 }

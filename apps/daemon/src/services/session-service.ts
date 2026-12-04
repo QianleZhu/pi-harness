@@ -32,7 +32,7 @@ import {
   type ThinkingLevel,
   ThinkingLevel as ThinkingLevels,
 } from "@pi-harness/agent-runtime/thinking-level";
-import { resolveWorkspacePath } from "@pi-harness/policy";
+import { type ApprovalPolicyValue, resolveWorkspacePath } from "@pi-harness/policy";
 import {
   type Api,
   clampThinkingLevel,
@@ -69,7 +69,7 @@ import {
   summarizeUsageStatistics,
   type UsageStatistic,
 } from "../utils/session-usage-statistics.js";
-import { type BoardTaskService, BoardTaskServiceError } from "./board-task-service.js";
+import type { BoardTaskService } from "./board-task-service.js";
 import type {
   HumanInteractionService,
   PendingToolApproval,
@@ -93,7 +93,6 @@ const SessionErrorCode = {
   QUEUED_INPUT_NOT_FOUND: "QUEUED_INPUT_NOT_FOUND",
   MESSAGE_NOT_FOUND: "MESSAGE_NOT_FOUND",
   USER_CONTEXT_INVALID: "USER_CONTEXT_INVALID",
-  BOARD_TASK_INVALID: "BOARD_TASK_INVALID",
   WORKSPACE_INVALID: "WORKSPACE_INVALID",
 } as const;
 
@@ -117,6 +116,7 @@ export class SessionServiceError extends Error {
 }
 
 export interface CreateSessionInput {
+  approvalPolicy?: ApprovalPolicyValue | null;
   modelId: string;
   providerId: string;
   thinkingLevel?: ThinkingLevel;
@@ -292,6 +292,7 @@ export class SessionService {
     const { model } = await this.providers.resolveRunModel(input.providerId, input.modelId);
     const createdAt = Date.now();
     return this.sessions.create({
+      approvalPolicy: input.approvalPolicy ?? null,
       createdAt,
       id: randomUUID(),
       modelId: input.modelId,
@@ -362,6 +363,7 @@ export class SessionService {
     try {
       const createdAt = Date.now();
       created = this.sessions.create({
+        approvalPolicy: null,
         createdAt,
         forkedFromEventSeq: forked.effectiveSourceEventSeq,
         forkedFromSessionId: sourceSession.id,
@@ -688,6 +690,20 @@ export class SessionService {
     return this.getRequiredSession(sessionId);
   }
 
+  public async updateApprovalPolicy(
+    sessionId: SessionId,
+    approvalPolicy: ApprovalPolicyValue | null,
+  ): Promise<SessionRecord> {
+    const current = this.getRequiredSession(sessionId);
+    if (current.approvalPolicy !== approvalPolicy) {
+      if (!this.sessions.updateApprovalPolicy(sessionId, approvalPolicy, Date.now())) {
+        throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "Session 不存在");
+      }
+    }
+    await this.boardTasks.syncSessionApprovalPolicy(sessionId, approvalPolicy);
+    return this.getRequiredSession(sessionId);
+  }
+
   public update(sessionId: SessionId, input: UpdateSessionInput): SessionRecord {
     this.assertSessionIdle(sessionId);
     this.getRequiredSession(sessionId);
@@ -713,11 +729,7 @@ export class SessionService {
     return this.getRequiredSession(sessionId);
   }
 
-  public async startRun(
-    sessionId: SessionId,
-    input: RunUserInput,
-    boardTaskId?: string,
-  ): Promise<RunAccepted> {
+  public async startRun(sessionId: SessionId, input: RunUserInput): Promise<RunAccepted> {
     // 1. Session 是否空闲
     this.assertSessionIdle(sessionId);
     const userInput = normalizeRunUserInput(input);
@@ -731,7 +743,7 @@ export class SessionService {
         session.providerId,
         session.modelId,
       );
-      return this.launchRun(session, snapshot, resolvedModel, userInput, undefined, boardTaskId);
+      return this.launchRun(session, snapshot, resolvedModel, userInput);
     } catch (error: unknown) {
       this.activeSessionIds.delete(sessionId);
       this.activeProviderBySession.delete(sessionId);
@@ -1179,7 +1191,6 @@ export class SessionService {
     resolvedModel: { model: Model<Api>; streamFn: StreamFn },
     userInput: RunUserInput,
     userMessage?: HarnessUserMessage,
-    boardTaskId?: string,
   ): Promise<RunAccepted> {
     const { model, streamFn } = resolvedModel;
     const runId = randomUUID();
@@ -1188,29 +1199,12 @@ export class SessionService {
       userInput.attachments.map((attachment) => attachment.name),
       userInput.references.map((reference) => reference.path),
     );
-    try {
-      this.boardTasks.attachRun({
-        objective: userInput.prompt,
-        runId,
-        sessionId: session.id,
-        ...(boardTaskId === undefined ? {} : { taskId: boardTaskId }),
-        title:
-          boardTaskId === undefined
-            ? session.title === DEFAULT_SESSION_TITLE
-              ? createFallbackSessionTitle(source)
-              : session.title
-            : session.title,
-        workspaceId: session.workspaceId,
-      });
-    } catch (error: unknown) {
-      if (error instanceof BoardTaskServiceError) {
-        throw new SessionServiceError(SessionErrorCode.BOARD_TASK_INVALID, error.message);
-      }
-      throw error;
-    }
+    // 单向关系：仅在 session 已被调度 Agent 关联到某个 Task 时同步其状态；未关联会话绝不自动建任务。
+    this.boardTasks.recordSessionRunStarted(session.id, runId);
     this.activeProviderBySession.set(session.id, session.providerId);
+    const effectiveApprovalPolicy = session.approvalPolicy ?? this.settings.getApprovalPolicy();
     const task = this.agents.startRun({
-      approvalPolicy: this.settings.getApprovalPolicy(),
+      approvalPolicy: effectiveApprovalPolicy,
       initialSeq: Math.max(session.lastSeq, snapshot.lastPersistedSeq),
       isSubAgentEnabled: this.settings.isSubAgentEnabled(),
       contextCheckpoint: snapshot.contextCheckpoint,
@@ -1242,7 +1236,10 @@ export class SessionService {
     let title = session.title;
     if (snapshot.messages.length === 0 && title === DEFAULT_SESSION_TITLE) {
       const generatedTitle = await this.generateSessionTitle(model, streamFn, source);
-      if (this.sessions.updateTitle(session.id, generatedTitle, Date.now())) title = generatedTitle;
+      if (this.sessions.updateTitle(session.id, generatedTitle, Date.now())) {
+        title = generatedTitle;
+        this.boardTasks.syncGeneratedSessionTitle(session.id, generatedTitle);
+      }
     }
     return { runId, title };
   }

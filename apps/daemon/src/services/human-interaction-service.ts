@@ -47,6 +47,11 @@ export interface PendingUserInput extends HumanInputRequest {
   expiresAt: number;
 }
 
+export interface PendingInteractionFilter {
+  runId?: string;
+  sessionId?: string;
+}
+
 interface PendingApprovalEntry {
   cancel: (reason?: unknown) => void;
   removeAbortListener: () => void;
@@ -156,20 +161,34 @@ export class HumanInteractionService {
     return { cancel, expiresAt, request: eventRequest, result };
   };
 
+  public listPendingApprovals(
+    filter: PendingInteractionFilter = {},
+  ): readonly PendingToolApproval[] {
+    const matches: PendingToolApproval[] = [];
+    for (const { request } of this.pendingApprovals.values()) {
+      if (filter.sessionId !== undefined && request.sessionId !== filter.sessionId) continue;
+      if (filter.runId !== undefined && request.runId !== filter.runId) continue;
+      matches.push(request);
+    }
+    return matches;
+  }
+
+  public listPendingInputs(filter: PendingInteractionFilter = {}): readonly PendingUserInput[] {
+    const matches: PendingUserInput[] = [];
+    for (const { request } of this.pendingInputs.values()) {
+      if (filter.sessionId !== undefined && request.sessionId !== filter.sessionId) continue;
+      if (filter.runId !== undefined && request.runId !== filter.runId) continue;
+      matches.push(request);
+    }
+    return matches;
+  }
+
   public getCurrentApproval(sessionId: string, runId: string): PendingToolApproval | null {
-    return (
-      [...this.pendingApprovals.values()].find(
-        ({ request }) => request.sessionId === sessionId && request.runId === runId,
-      )?.request ?? null
-    );
+    return this.listPendingApprovals({ runId, sessionId })[0] ?? null;
   }
 
   public getCurrentInput(sessionId: string, runId: string): PendingUserInput | null {
-    return (
-      [...this.pendingInputs.values()].find(
-        ({ request }) => request.sessionId === sessionId && request.runId === runId,
-      )?.request ?? null
-    );
+    return this.listPendingInputs({ runId, sessionId })[0] ?? null;
   }
 
   public resolveApproval(

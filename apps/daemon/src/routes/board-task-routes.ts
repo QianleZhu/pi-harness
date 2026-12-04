@@ -7,15 +7,26 @@ import {
   BoardTaskListQueryDtoSchema,
   type BoardTaskParamsDto,
   BoardTaskParamsDtoSchema,
-  type CreateBoardTaskDto,
-  CreateBoardTaskDtoSchema,
+  type DeleteBoardTaskQueryDto,
+  DeleteBoardTaskQueryDtoSchema,
+  type ReopenBoardTaskDto,
+  ReopenBoardTaskDtoSchema,
+  type RetryBoardTaskDto,
+  RetryBoardTaskDtoSchema,
+  type StopBoardTaskDto,
+  StopBoardTaskDtoSchema,
   type UpdateBoardTaskDto,
   UpdateBoardTaskDtoSchema,
 } from "../dto/board-task-dto.js";
 import type { BoardTaskService } from "../services/board-task-service.js";
 import { ApiErrorVoSchema } from "../vo/auth-vo.js";
-import { BoardTaskListVoSchema, BoardTaskVoSchema } from "../vo/board-task-vo.js";
+import {
+  BoardTaskDetailVoSchema,
+  BoardTaskListVoSchema,
+  BoardTaskVoSchema,
+} from "../vo/board-task-vo.js";
 
+/** 任务仅由调度 Agent 内部创建与关联，此处不暴露用户手动建任务的 POST /api/board-tasks。 */
 export async function registerBoardTaskRoutes(
   server: FastifyInstance,
   config: HarnessConfig,
@@ -36,17 +47,27 @@ export async function registerBoardTaskRoutes(
     },
     handler: controller.list,
   });
-  server.post<{ Body: CreateBoardTaskDto }>("/api/board-tasks", {
-    schema: { body: CreateBoardTaskDtoSchema, response: { 200: BoardTaskVoSchema, ...errors } },
-    handler: controller.create,
-  });
-  server.delete<{ Params: BoardTaskParamsDto }>("/api/board-tasks/:taskId", {
+
+  server.get<{ Params: BoardTaskParamsDto }>("/api/board-tasks/:taskId", {
     schema: {
       params: BoardTaskParamsDtoSchema,
-      response: { 204: Type.Null(), ...errors },
+      response: { 200: BoardTaskDetailVoSchema, ...errors },
     },
-    handler: controller.remove,
+    handler: controller.get,
   });
+
+  server.delete<{ Params: BoardTaskParamsDto; Querystring: DeleteBoardTaskQueryDto }>(
+    "/api/board-tasks/:taskId",
+    {
+      schema: {
+        params: BoardTaskParamsDtoSchema,
+        querystring: DeleteBoardTaskQueryDtoSchema,
+        response: { 204: Type.Null(), ...errors },
+      },
+      handler: controller.remove,
+    },
+  );
+
   server.patch<{ Body: UpdateBoardTaskDto; Params: BoardTaskParamsDto }>(
     "/api/board-tasks/:taskId",
     {
@@ -56,6 +77,42 @@ export async function registerBoardTaskRoutes(
         response: { 200: BoardTaskVoSchema, ...errors },
       },
       handler: controller.update,
+    },
+  );
+
+  server.post<{ Body: ReopenBoardTaskDto; Params: BoardTaskParamsDto }>(
+    "/api/board-tasks/:taskId/reopen",
+    {
+      schema: {
+        body: ReopenBoardTaskDtoSchema,
+        params: BoardTaskParamsDtoSchema,
+        response: { 200: BoardTaskDetailVoSchema, ...errors },
+      },
+      handler: controller.reopen,
+    },
+  );
+
+  server.post<{ Body: RetryBoardTaskDto | undefined; Params: BoardTaskParamsDto }>(
+    "/api/board-tasks/:taskId/retry",
+    {
+      schema: {
+        body: Type.Optional(RetryBoardTaskDtoSchema),
+        params: BoardTaskParamsDtoSchema,
+        response: { 200: BoardTaskDetailVoSchema, ...errors },
+      },
+      handler: controller.retry,
+    },
+  );
+
+  server.post<{ Body: StopBoardTaskDto | undefined; Params: BoardTaskParamsDto }>(
+    "/api/board-tasks/:taskId/stop",
+    {
+      schema: {
+        body: Type.Optional(StopBoardTaskDtoSchema),
+        params: BoardTaskParamsDtoSchema,
+        response: { 200: BoardTaskDetailVoSchema, ...errors },
+      },
+      handler: controller.stop,
     },
   );
 }

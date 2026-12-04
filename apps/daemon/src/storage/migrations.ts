@@ -947,4 +947,174 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
       CREATE INDEX sessions_forked_from_session_id_idx ON sessions(forked_from_session_id);
     `,
   },
+  {
+    version: "038-multi-task-scheduler.sql",
+    migrate: (database) => {
+      database.exec(`
+        ALTER TABLE sessions ADD COLUMN approval_policy TEXT CHECK (
+          approval_policy IS NULL OR approval_policy IN ('request_approval', 'auto_approve', 'full_access')
+        );
+        ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
+        ALTER TABLE sessions ADD COLUMN worktree_branch TEXT;
+        ALTER TABLE sessions ADD COLUMN worktree_base_ref TEXT;
+        ALTER TABLE sessions ADD COLUMN worktree_state TEXT NOT NULL DEFAULT 'none' CHECK (
+          worktree_state IN ('none', 'active', 'merged', 'conflict', 'cleaned')
+        );
+
+        DROP TABLE IF EXISTS board_tasks;
+
+        CREATE TABLE board_tasks (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          is_title_locked INTEGER NOT NULL DEFAULT 0 CHECK (is_title_locked IN (0, 1)),
+          objective TEXT NOT NULL DEFAULT '',
+          primary_workspace_id TEXT REFERENCES workspaces(id) ON DELETE SET NULL,
+          status TEXT NOT NULL CHECK (
+            status IN ('pending', 'queued', 'in_progress', 'waiting', 'confirmation', 'completed')
+          ),
+          attention_kind TEXT CHECK (
+            attention_kind IS NULL OR attention_kind IN (
+              'approval', 'input', 'plan_review', 'blocked', 'failed', 'aborted', 'confirmation'
+            )
+          ),
+          attention_reason TEXT,
+          approval_policy TEXT CHECK (
+            approval_policy IS NULL OR approval_policy IN ('request_approval', 'auto_approve', 'full_access')
+          ),
+          isolation_mode TEXT NOT NULL DEFAULT 'auto' CHECK (
+            isolation_mode IN ('auto', 'shared', 'worktree')
+          ),
+          summary TEXT NOT NULL DEFAULT '',
+          summary_updated_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          completed_at INTEGER,
+          archived_at INTEGER
+        ) STRICT;
+
+        CREATE INDEX board_tasks_active_idx
+          ON board_tasks(archived_at, status, updated_at DESC);
+        CREATE INDEX board_tasks_workspace_idx
+          ON board_tasks(primary_workspace_id, archived_at, updated_at DESC);
+
+        CREATE TABLE task_sessions (
+          task_id TEXT NOT NULL REFERENCES board_tasks(id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+          role_label TEXT,
+          is_read_only_hint INTEGER NOT NULL DEFAULT 0 CHECK (is_read_only_hint IN (0, 1)),
+          latest_run_id TEXT,
+          execution_status TEXT NOT NULL DEFAULT 'idle' CHECK (
+            execution_status IN ('idle', 'queued', 'running', 'waiting', 'ready', 'blocked', 'failed', 'aborted')
+          ),
+          last_report_outcome TEXT CHECK (
+            last_report_outcome IS NULL OR last_report_outcome IN ('ready', 'blocked', 'waiting')
+          ),
+          last_report_artifacts_json TEXT CHECK (
+            last_report_artifacts_json IS NULL OR json_valid(last_report_artifacts_json)
+          ),
+          summary TEXT NOT NULL DEFAULT '',
+          summary_source TEXT NOT NULL DEFAULT 'none' CHECK (
+            summary_source IN ('none', 'report', 'rule', 'llm')
+          ),
+          summary_updated_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (task_id, session_id)
+        ) STRICT;
+
+        CREATE INDEX task_sessions_task_idx ON task_sessions(task_id, updated_at DESC);
+        CREATE INDEX task_sessions_run_idx ON task_sessions(latest_run_id);
+
+        CREATE TABLE session_dispatch_queue (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES board_tasks(id) ON DELETE CASCADE,
+          session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+          source TEXT NOT NULL CHECK (
+            source IN ('scheduler', 'user_direct', 'handback_retry', 'system_reminder')
+          ),
+          delivery_mode TEXT NOT NULL CHECK (delivery_mode IN ('new_run', 'follow_up', 'steer')),
+          priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('normal', 'human_wake', 'force_now')),
+          status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'paused', 'dispatched', 'cancelled')),
+          position INTEGER NOT NULL CHECK (position >= 0),
+          payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+          origin_im_message_id TEXT,
+          rejected_session_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(rejected_session_ids_json)),
+          handback_count INTEGER NOT NULL DEFAULT 0 CHECK (handback_count >= 0),
+          dispatched_run_id TEXT,
+          pause_reason TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE INDEX dispatch_queue_session_idx
+          ON session_dispatch_queue(session_id, status, position, created_at);
+        CREATE INDEX dispatch_queue_ready_idx
+          ON session_dispatch_queue(status, priority, created_at);
+
+        CREATE TABLE scheduler_messages (
+          id TEXT PRIMARY KEY,
+          seq INTEGER NOT NULL UNIQUE,
+          local_date TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+          text TEXT NOT NULL DEFAULT '',
+          reply_to_message_id TEXT REFERENCES scheduler_messages(id) ON DELETE SET NULL,
+          mentioned_task_ids_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(mentioned_task_ids_json)),
+          card_kind TEXT CHECK (
+            card_kind IS NULL OR card_kind IN (
+              'dispatch_receipt', 'approval_request', 'input_request',
+              'task_confirmation', 'task_failure', 'handback_escalation', 'queue_paused_notice'
+            )
+          ),
+          card_status TEXT CHECK (
+            card_status IS NULL OR card_status IN ('active', 'resolved', 'expired', 'dismissed')
+          ),
+          card_ref_id TEXT,
+          card_payload_json TEXT CHECK (card_payload_json IS NULL OR json_valid(card_payload_json)),
+          trace_turn_id TEXT,
+          segment_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE INDEX scheduler_messages_seq_idx ON scheduler_messages(seq DESC);
+        CREATE INDEX scheduler_messages_card_ref_idx ON scheduler_messages(card_kind, card_ref_id);
+        CREATE INDEX scheduler_messages_segment_idx ON scheduler_messages(segment_id, seq ASC);
+
+        CREATE TABLE scheduler_inbox (
+          id TEXT PRIMARY KEY,
+          kind TEXT NOT NULL CHECK (
+            kind IN ('user_message', 'session_report', 'session_handback', 'session_failed', 'attention_resolved')
+          ),
+          im_message_id TEXT REFERENCES scheduler_messages(id) ON DELETE CASCADE,
+          task_id TEXT,
+          session_id TEXT,
+          payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'done', 'failed')),
+          trace_turn_id TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        ) STRICT;
+
+        CREATE INDEX scheduler_inbox_pending_idx ON scheduler_inbox(status, created_at);
+
+        CREATE TABLE scheduler_context_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          active_segment_id TEXT NOT NULL,
+          compacted_before_seq INTEGER NOT NULL DEFAULT 0,
+          masked_before_seq INTEGER NOT NULL DEFAULT 0,
+          rolling_summary TEXT NOT NULL DEFAULT '',
+          updated_at INTEGER NOT NULL
+        ) STRICT;
+      `);
+
+      // Task 仅由调度 Agent 创建并按需关联会话；重置旧 board_tasks 后保持为空，不回填、不修改既有 sessions 与 JSONL。
+      database
+        .prepare(
+          `INSERT INTO scheduler_context_state (
+             id, active_segment_id, compacted_before_seq, masked_before_seq, rolling_summary, updated_at
+           ) VALUES (1, 'seg-initial', 0, 0, '', ?)`,
+        )
+        .run(Date.now());
+    },
+  },
 ];

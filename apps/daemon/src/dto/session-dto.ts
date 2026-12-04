@@ -2,6 +2,7 @@ import { UserInputResponseAction } from "@pi-harness/agent-runtime";
 import { ApprovalDecision } from "@pi-harness/agent-runtime/harness-event";
 import { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
 import { RunMode, UserContextReferenceKind } from "@pi-harness/agent-runtime/user-input";
+import { ApprovalPolicy } from "@pi-harness/policy";
 import { type Static, Type } from "typebox";
 
 const IdentifierSchema = Type.String({ maxLength: 256, minLength: 1 });
@@ -170,6 +171,17 @@ export const UpdateSessionModelDtoSchema = Type.Object({
 
 export type UpdateSessionModelDto = Static<typeof UpdateSessionModelDtoSchema>;
 
+export const UpdateSessionApprovalPolicyDtoSchema = Type.Object({
+  approvalPolicy: Type.Union([
+    Type.Literal(ApprovalPolicy.REQUEST_APPROVAL),
+    Type.Literal(ApprovalPolicy.AUTO_APPROVE),
+    Type.Literal(ApprovalPolicy.FULL_ACCESS),
+    Type.Null(),
+  ]),
+});
+
+export type UpdateSessionApprovalPolicyDto = Static<typeof UpdateSessionApprovalPolicyDtoSchema>;
+
 const RunInputAttachmentSchema = Type.Object({
   data: Type.String({ maxLength: 7_000_000 }),
   mimeType: Type.String({ maxLength: 255, minLength: 1 }),
@@ -188,7 +200,6 @@ const RunInputContextReferenceSchema = Type.Object({
 
 export const StartRunDtoSchema = Type.Object({
   attachments: Type.Optional(Type.Array(RunInputAttachmentSchema, { maxItems: 8 })),
-  boardTaskId: Type.Optional(Type.String({ format: "uuid" })),
   mode: Type.Optional(Type.Union([Type.Literal(RunMode.DEFAULT), Type.Literal(RunMode.PLAN)])),
   prompt: Type.String({ maxLength: 1_000_000 }),
   references: Type.Optional(Type.Array(RunInputContextReferenceSchema, { maxItems: 32 })),

@@ -21,6 +21,7 @@ import { registerMemoryRoutes } from "../routes/memory-routes.js";
 import { registerProviderRoutes } from "../routes/provider-routes.js";
 import { registerSessionRoutes } from "../routes/session-routes.js";
 import { registerSkillConnectionRoutes } from "../routes/skill-connection-routes.js";
+import { registerTaskCenterRoutes } from "../routes/task-center-routes.js";
 import { registerWorkspaceRoutes } from "../routes/workspace-routes.js";
 import { AppSettingsService } from "../services/app-settings-service.js";
 import { BoardTaskService } from "../services/board-task-service.js";
@@ -43,6 +44,7 @@ import {
 } from "../services/skill-connection-service.js";
 import { WorkspaceService } from "../services/workspace-service.js";
 import { SessionEventBroker } from "../sse/session-event-broker.js";
+import { TaskCenterEventBroker } from "../sse/task-center-event-broker.js";
 import { AllowedCommandPrefixStore } from "../storage/allowed-command-prefix-store.js";
 import { openHarnessDatabase } from "../storage/database.js";
 import { McpCredentialStore } from "../storage/mcp-credential-store.js";
@@ -149,7 +151,19 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   const eventStore = new SessionEventStore(config.sessionsPath);
   await eventStore.initialize();
   const broker = new SessionEventBroker();
-  const boardTasks = new BoardTaskService(database.boardTasks, database.workspaces, eventStore);
+  const taskCenterBroker = new TaskCenterEventBroker();
+  const interactions = new HumanInteractionService();
+  const boardTasks = new BoardTaskService(
+    database.boardTasks,
+    database.taskSessions,
+    database.dispatchQueue,
+    database.sessions,
+    database.workspaces,
+    database.appSettings,
+    eventStore,
+    interactions,
+    taskCenterBroker,
+  );
   const sessionEvents = new SessionEventService(database.sessions, eventStore, broker, boardTasks);
   // Run 开始在事件写入前登记，结束在 JSONL 持久化后进入待分析状态。
   sessionEvents.setRunLifecycleObserver((event, phase) => {
@@ -174,7 +188,6 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     }
   });
   await sessionEvents.recoverInterruptedRuns();
-  const interactions = new HumanInteractionService();
   const getRegisteredGlobalSkills = () =>
     resolveRegisteredPluginSkills(
       database.appSettings.getInstalledSkillCollectionIds(),
@@ -256,6 +269,27 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     protectedPaths,
     database.dreaming,
   );
+  boardTasks.setSessionOperations({
+    deliverPrompt: async (input) => {
+      const link = database.taskSessions.findBySessionId(input.sessionId);
+      if (agents.isSessionActive(input.sessionId) && link?.latestRunId) {
+        await sessions.followUpRun(input.sessionId, link.latestRunId, {
+          attachments: [],
+          prompt: input.prompt,
+          references: [],
+        });
+        return { runId: link.latestRunId };
+      }
+      const accepted = await sessions.startRun(input.sessionId, {
+        attachments: [],
+        prompt: input.prompt,
+        references: [],
+      });
+      return { runId: accepted.runId };
+    },
+    isSessionActive: (sessionId) => agents.isSessionActive(sessionId),
+    stopSession: (sessionId, runId) => (runId === null ? false : agents.abort(sessionId, runId)),
+  });
   dreamingWorker = new DreamingWorkerHost(
     {
       databasePath: config.databasePath,
@@ -331,6 +365,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     await mcpClients.close();
     await providers.close();
     broker.clear();
+    taskCenterBroker.clear();
     database.close();
   });
 
@@ -343,6 +378,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   await registerProviderRoutes(server, config, providers);
   await registerSessionRoutes(server, config, sessions, broker);
   await registerSkillConnectionRoutes(server, config, skillConnections, skillGatewayToken);
+  await registerTaskCenterRoutes(server, taskCenterBroker);
   await registerWorkspaceRoutes(server, config, workspaces);
 
   if (config.webDistPath !== null) {

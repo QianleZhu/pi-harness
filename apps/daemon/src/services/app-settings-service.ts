@@ -30,11 +30,14 @@ export interface AppSettings {
   fileOpenApplication: Omit<FileOpenApplicationSetting, "path"> | null;
   fileOpenMode: FileOpenMode;
   isSubAgentEnabled: boolean;
+  isTaskCenterHumanExtraSlotEnabled: boolean;
   outputDetail: OutputDetail;
   reasoningSummary: ReasoningSummary;
   sandboxAllowedDomains: string[];
   sandboxDeniedDomains: string[];
   sandboxProfile: SandboxProfileValue;
+  schedulerModel: DefaultModelSetting | null;
+  taskCenterMaxConcurrentSessions: number;
 }
 
 export class AppSettingsService {
@@ -60,11 +63,14 @@ export class AppSettingsService {
         : null,
       fileOpenMode: this.settings.getFileOpenMode(),
       isSubAgentEnabled: this.settings.isSubAgentEnabled(),
+      isTaskCenterHumanExtraSlotEnabled: this.settings.isTaskCenterHumanExtraSlotEnabled(),
       outputDetail: this.settings.getOutputDetail(),
       reasoningSummary: this.settings.getReasoningSummary(),
       sandboxAllowedDomains: sandboxPolicy.network.allowedDomains,
       sandboxDeniedDomains: sandboxPolicy.network.deniedDomains,
       sandboxProfile: sandboxPolicy.profile,
+      schedulerModel: this.settings.getSchedulerModel(),
+      taskCenterMaxConcurrentSessions: this.settings.getTaskCenterMaxConcurrentSessions(),
     };
   }
 
@@ -91,8 +97,23 @@ export class AppSettingsService {
     if (input.isSubAgentEnabled !== undefined) {
       this.settings.setSubAgentEnabled(input.isSubAgentEnabled, updatedAt);
     }
+    if (input.isTaskCenterHumanExtraSlotEnabled !== undefined) {
+      this.settings.setTaskCenterHumanExtraSlotEnabled(
+        input.isTaskCenterHumanExtraSlotEnabled,
+        updatedAt,
+      );
+    }
+    if (input.taskCenterMaxConcurrentSessions !== undefined) {
+      this.settings.setTaskCenterMaxConcurrentSessions(
+        input.taskCenterMaxConcurrentSessions,
+        updatedAt,
+      );
+    }
     if (input.defaultModel !== undefined) {
       this.settings.setDefaultModel(input.defaultModel, updatedAt);
+    }
+    if (input.schedulerModel !== undefined) {
+      this.settings.setSchedulerModel(input.schedulerModel, updatedAt);
     }
     if (input.fileOpenMode !== undefined) {
       this.settings.setFileOpenMode(input.fileOpenMode, updatedAt);

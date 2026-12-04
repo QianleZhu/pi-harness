@@ -18,12 +18,21 @@ import {
 } from "@pi-harness/agent-runtime/user-input";
 import { ApprovalPolicy, type ApprovalPolicyValue, isApprovalPolicy } from "@pi-harness/policy";
 import { isPlainObject } from "es-toolkit";
+import { isWorktreeState, WorktreeState } from "../schemas/board-task.js";
 import { FileOpenMode, type FileOpenMode as FileOpenModeValue } from "../schemas/file-open.js";
 import { type BoardTaskRepository, SqliteBoardTaskRepository } from "./board-task-repository.js";
+import {
+  type DispatchQueueRepository,
+  SqliteDispatchQueueRepository,
+} from "./dispatch-queue-repository.js";
 import { SqliteDreamingRepository } from "./dreaming-repository.js";
 import { type McpServerRepository, SqliteMcpServerRepository } from "./mcp-server-repository.js";
 import { SqliteMemoryRepository } from "./memory-repository.js";
 import { DATABASE_MIGRATIONS } from "./migrations.js";
+import {
+  SqliteTaskSessionRepository,
+  type TaskSessionRepository,
+} from "./task-session-repository.js";
 import { SqliteUserProfileRepository } from "./user-profile-repository.js";
 
 export interface AuthUser {
@@ -55,6 +64,9 @@ export interface AuthSessionRepository {
 
 export const DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_CUSTOM_MODEL_MAX_TOKENS = 32_000;
+export const DEFAULT_TASK_CENTER_MAX_CONCURRENT_SESSIONS = 3;
+export const MIN_TASK_CENTER_MAX_CONCURRENT_SESSIONS = 1;
+export const MAX_TASK_CENTER_MAX_CONCURRENT_SESSIONS = 12;
 
 export interface CustomProviderModelRecord {
   contextWindow: number;
@@ -94,7 +106,10 @@ export interface AppSettingRepository {
   getApprovalPolicy(): ApprovalPolicyValue;
   getBusySubmitBehavior(): BusySubmitBehaviorValue;
   isSubAgentEnabled(): boolean;
+  isTaskCenterHumanExtraSlotEnabled(): boolean;
   getDefaultModel(): DefaultModelSetting | null;
+  getSchedulerModel(): DefaultModelSetting | null;
+  getTaskCenterMaxConcurrentSessions(): number;
   getDisabledSkillCollectionSkillIds(): readonly string[];
   getDisabledSkillDirectories(): readonly string[];
   getInstalledSkillCollectionIds(): readonly string[];
@@ -109,7 +124,10 @@ export interface AppSettingRepository {
   setApprovalPolicy(approvalPolicy: ApprovalPolicyValue, updatedAt: number): void;
   setBusySubmitBehavior(behavior: BusySubmitBehaviorValue, updatedAt: number): void;
   setSubAgentEnabled(enabled: boolean, updatedAt: number): void;
+  setTaskCenterHumanExtraSlotEnabled(enabled: boolean, updatedAt: number): void;
+  setTaskCenterMaxConcurrentSessions(limit: number, updatedAt: number): void;
   setDefaultModel(defaultModel: DefaultModelSetting, updatedAt: number): void;
+  setSchedulerModel(schedulerModel: DefaultModelSetting | null, updatedAt: number): void;
   setDisabledSkillCollectionSkillIds(skillIds: readonly string[], updatedAt: number): void;
   setDisabledSkillDirectories(directories: readonly string[], updatedAt: number): void;
   setInstalledSkillCollectionIds(collectionIds: readonly string[], updatedAt: number): void;
@@ -132,6 +150,7 @@ export interface FileOpenApplicationSetting {
 }
 
 export interface SessionRecord {
+  approvalPolicy: ApprovalPolicyValue | null;
   createdAt: number;
   forkedFromEventSeq?: number;
   forkedFromSessionId?: string;
@@ -145,6 +164,10 @@ export interface SessionRecord {
   updatedAt: number;
   workspaceId: string;
   workspaceRoot: string;
+  worktreeBaseRef: string | null;
+  worktreeBranch: string | null;
+  worktreePath: string | null;
+  worktreeState: WorktreeState;
 }
 
 export interface WorkspaceRecord {
@@ -157,6 +180,7 @@ export interface WorkspaceRecord {
 }
 
 export interface CreateSessionRecord {
+  approvalPolicy?: ApprovalPolicyValue | null;
   createdAt: number;
   forkedFromEventSeq?: number;
   forkedFromSessionId?: string;
@@ -167,6 +191,17 @@ export interface CreateSessionRecord {
   thinkingLevel: ThinkingLevel;
   title: string;
   workspaceId: string;
+  worktreeBaseRef?: string | null;
+  worktreeBranch?: string | null;
+  worktreePath?: string | null;
+  worktreeState?: WorktreeState;
+}
+
+export interface UpdateSessionWorktreeInput {
+  worktreeBaseRef?: string | null;
+  worktreeBranch?: string | null;
+  worktreePath?: string | null;
+  worktreeState: WorktreeState;
 }
 
 export interface SessionSearchDocumentRecord {
@@ -203,6 +238,11 @@ export interface SessionRepository {
   ): void;
   searchMessages(normalizedQuery: string): readonly SessionSearchMessageMatch[];
   setArchived(sessionId: string, archivedAt: number | null, updatedAt: number): boolean;
+  updateApprovalPolicy(
+    sessionId: string,
+    approvalPolicy: ApprovalPolicyValue | null,
+    updatedAt: number,
+  ): boolean;
   updateIndex(sessionId: string, lastSeq: number, updatedAt: number): boolean;
   updateModel(
     sessionId: string,
@@ -212,6 +252,7 @@ export interface SessionRepository {
     updatedAt: number,
   ): boolean;
   updateTitle(sessionId: string, title: string, updatedAt: number): boolean;
+  updateWorktree(sessionId: string, input: UpdateSessionWorktreeInput, updatedAt: number): boolean;
 }
 
 export interface WorkspaceRepository {
@@ -325,10 +366,19 @@ function mapSession(row: DatabaseRow): SessionRecord {
   if (!isThinkingLevel(thinkingLevel)) {
     throw new Error("Invalid database value for thinking_level");
   }
+  const approvalPolicy = readNullableString(row, "approval_policy");
+  if (approvalPolicy !== null && !isApprovalPolicy(approvalPolicy)) {
+    throw new Error("Invalid database value for approval_policy");
+  }
+  const worktreeState = readRequiredString(row, "worktree_state");
+  if (!isWorktreeState(worktreeState)) {
+    throw new Error("Invalid database value for worktree_state");
+  }
   const forkedFromSessionId = readNullableString(row, "forked_from_session_id");
   const forkedFromEventSeq = readNullableNumber(row, "forked_from_event_seq");
   const forkedFromSessionTitle = readNullableString(row, "forked_from_session_title");
   return {
+    approvalPolicy,
     createdAt: readRequiredNumber(row, "created_at"),
     ...(forkedFromEventSeq === null ? {} : { forkedFromEventSeq }),
     ...(forkedFromSessionId === null
@@ -346,6 +396,10 @@ function mapSession(row: DatabaseRow): SessionRecord {
     updatedAt: readRequiredNumber(row, "updated_at"),
     workspaceId: readRequiredString(row, "workspace_id"),
     workspaceRoot: readRequiredString(row, "workspace_root"),
+    worktreeBaseRef: readNullableString(row, "worktree_base_ref"),
+    worktreeBranch: readNullableString(row, "worktree_branch"),
+    worktreePath: readNullableString(row, "worktree_path"),
+    worktreeState,
   };
 }
 
@@ -586,6 +640,9 @@ const APPROVAL_POLICY_KEY = "approval_policy";
 const BUSY_SUBMIT_BEHAVIOR_KEY = "busy_submit_behavior";
 const SUB_AGENT_ENABLED_KEY = "sub_agent_enabled";
 const DEFAULT_MODEL_KEY = "default_model";
+const SCHEDULER_MODEL_KEY = "scheduler_model";
+const TASK_CENTER_MAX_CONCURRENT_SESSIONS_KEY = "task_center_max_concurrent_sessions";
+const TASK_CENTER_HUMAN_EXTRA_SLOT_KEY = "task_center_human_extra_slot";
 const DISABLED_SKILL_COLLECTION_SKILLS_KEY = "disabled_skill_collection_skills";
 const DISABLED_SKILL_DIRECTORIES_KEY = "disabled_skill_directories";
 const INSTALLED_SKILL_COLLECTIONS_KEY = "installed_skill_collections";
@@ -594,6 +651,25 @@ const FILE_OPEN_MODE_KEY = "file_open_mode";
 const OUTPUT_DETAIL_KEY = "output_detail";
 const REASONING_SUMMARY_KEY = "reasoning_summary";
 const COMPUTER_USE_ALLOWED_APP_PREFIX = "computer_use_allowed_app:";
+
+function parseModelSetting(raw: string, label: string): DefaultModelSetting {
+  const value = JSON.parse(raw) as unknown;
+  if (
+    !isPlainObject(value) ||
+    typeof value.providerId !== "string" ||
+    value.providerId.length === 0 ||
+    typeof value.modelId !== "string" ||
+    value.modelId.length === 0 ||
+    !isThinkingLevel(value.thinkingLevel)
+  ) {
+    throw new Error(`Invalid database value for ${label}`);
+  }
+  return {
+    modelId: value.modelId,
+    providerId: value.providerId,
+    thinkingLevel: value.thinkingLevel,
+  };
+}
 
 class SqliteAppSettingRepository implements AppSettingRepository {
   public constructor(private readonly database: DatabaseSync) {}
@@ -636,28 +712,48 @@ class SqliteAppSettingRepository implements AppSettingRepository {
     return value === "true";
   }
 
+  public isTaskCenterHumanExtraSlotEnabled(): boolean {
+    const row = this.database
+      .prepare("SELECT value FROM app_settings WHERE key = ?")
+      .get(TASK_CENTER_HUMAN_EXTRA_SLOT_KEY) as DatabaseRow | undefined;
+    if (!row) return true;
+    const value = readRequiredString(row, "value");
+    if (value !== "true" && value !== "false") {
+      throw new Error("Invalid database value for task center human extra slot");
+    }
+    return value === "true";
+  }
+
+  public getTaskCenterMaxConcurrentSessions(): number {
+    const row = this.database
+      .prepare("SELECT value FROM app_settings WHERE key = ?")
+      .get(TASK_CENTER_MAX_CONCURRENT_SESSIONS_KEY) as DatabaseRow | undefined;
+    if (!row) return DEFAULT_TASK_CENTER_MAX_CONCURRENT_SESSIONS;
+    const value = Number(readRequiredString(row, "value"));
+    if (
+      !Number.isSafeInteger(value) ||
+      value < MIN_TASK_CENTER_MAX_CONCURRENT_SESSIONS ||
+      value > MAX_TASK_CENTER_MAX_CONCURRENT_SESSIONS
+    ) {
+      throw new Error("Invalid database value for task center max concurrent sessions");
+    }
+    return value;
+  }
+
   public getDefaultModel(): DefaultModelSetting | null {
     const row = this.database
       .prepare("SELECT value FROM app_settings WHERE key = ?")
       .get(DEFAULT_MODEL_KEY) as DatabaseRow | undefined;
     if (!row) return null;
+    return parseModelSetting(readRequiredString(row, "value"), "default model");
+  }
 
-    const value = JSON.parse(readRequiredString(row, "value")) as unknown;
-    if (
-      !isPlainObject(value) ||
-      typeof value.providerId !== "string" ||
-      value.providerId.length === 0 ||
-      typeof value.modelId !== "string" ||
-      value.modelId.length === 0 ||
-      !isThinkingLevel(value.thinkingLevel)
-    ) {
-      throw new Error("Invalid database value for default model");
-    }
-    return {
-      modelId: value.modelId,
-      providerId: value.providerId,
-      thinkingLevel: value.thinkingLevel,
-    };
+  public getSchedulerModel(): DefaultModelSetting | null {
+    const row = this.database
+      .prepare("SELECT value FROM app_settings WHERE key = ?")
+      .get(SCHEDULER_MODEL_KEY) as DatabaseRow | undefined;
+    if (!row) return null;
+    return parseModelSetting(readRequiredString(row, "value"), "scheduler model");
   }
 
   public getDisabledSkillDirectories(): readonly string[] {
@@ -825,6 +921,31 @@ class SqliteAppSettingRepository implements AppSettingRepository {
       .run(SUB_AGENT_ENABLED_KEY, String(enabled), updatedAt);
   }
 
+  public setTaskCenterHumanExtraSlotEnabled(enabled: boolean, updatedAt: number): void {
+    this.database
+      .prepare(
+        `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(TASK_CENTER_HUMAN_EXTRA_SLOT_KEY, String(enabled), updatedAt);
+  }
+
+  public setTaskCenterMaxConcurrentSessions(limit: number, updatedAt: number): void {
+    if (
+      !Number.isSafeInteger(limit) ||
+      limit < MIN_TASK_CENTER_MAX_CONCURRENT_SESSIONS ||
+      limit > MAX_TASK_CENTER_MAX_CONCURRENT_SESSIONS
+    ) {
+      throw new Error("task_center_max_concurrent_sessions must be an integer between 1 and 12");
+    }
+    this.database
+      .prepare(
+        `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(TASK_CENTER_MAX_CONCURRENT_SESSIONS_KEY, String(limit), updatedAt);
+  }
+
   public setDefaultModel(defaultModel: DefaultModelSetting, updatedAt: number): void {
     this.database
       .prepare(
@@ -832,6 +953,19 @@ class SqliteAppSettingRepository implements AppSettingRepository {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       )
       .run(DEFAULT_MODEL_KEY, JSON.stringify(defaultModel), updatedAt);
+  }
+
+  public setSchedulerModel(schedulerModel: DefaultModelSetting | null, updatedAt: number): void {
+    if (schedulerModel === null) {
+      this.database.prepare("DELETE FROM app_settings WHERE key = ?").run(SCHEDULER_MODEL_KEY);
+      return;
+    }
+    this.database
+      .prepare(
+        `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(SCHEDULER_MODEL_KEY, JSON.stringify(schedulerModel), updatedAt);
   }
 
   public setDisabledSkillDirectories(directories: readonly string[], updatedAt: number): void {
@@ -907,8 +1041,9 @@ class SqliteSessionRepository implements SessionRepository {
         `INSERT INTO sessions (
            id, workspace_id, provider_id, model_id, thinking_level, title, last_seq,
            forked_from_session_id, forked_from_event_seq,
+           approval_policy, worktree_path, worktree_branch, worktree_base_ref, worktree_state,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -920,6 +1055,11 @@ class SqliteSessionRepository implements SessionRepository {
         session.lastSeq ?? 0,
         session.forkedFromSessionId ?? null,
         session.forkedFromEventSeq ?? null,
+        session.approvalPolicy ?? null,
+        session.worktreePath ?? null,
+        session.worktreeBranch ?? null,
+        session.worktreeBaseRef ?? null,
+        session.worktreeState ?? WorktreeState.NONE,
         session.createdAt,
         session.createdAt,
       );
@@ -936,7 +1076,12 @@ class SqliteSessionRepository implements SessionRepository {
     const row = this.database
       .prepare(
         `SELECT sessions.*,
-                workspaces.root_path AS workspace_root,
+                CASE
+                  WHEN sessions.worktree_state IN ('active', 'conflict')
+                   AND sessions.worktree_path IS NOT NULL
+                    THEN sessions.worktree_path
+                  ELSE workspaces.root_path
+                END AS workspace_root,
                 source_sessions.title AS forked_from_session_title
          FROM sessions
          INNER JOIN workspaces ON workspaces.id = sessions.workspace_id
@@ -952,7 +1097,12 @@ class SqliteSessionRepository implements SessionRepository {
     const rows = this.database
       .prepare(
         `SELECT sessions.*,
-                workspaces.root_path AS workspace_root,
+                CASE
+                  WHEN sessions.worktree_state IN ('active', 'conflict')
+                   AND sessions.worktree_path IS NOT NULL
+                    THEN sessions.worktree_path
+                  ELSE workspaces.root_path
+                END AS workspace_root,
                 source_sessions.title AS forked_from_session_title
          FROM sessions
          INNER JOIN workspaces ON workspaces.id = sessions.workspace_id
@@ -1060,6 +1210,18 @@ class SqliteSessionRepository implements SessionRepository {
     );
   }
 
+  public updateApprovalPolicy(
+    sessionId: string,
+    approvalPolicy: ApprovalPolicyValue | null,
+    updatedAt: number,
+  ): boolean {
+    return (
+      this.database
+        .prepare("UPDATE sessions SET approval_policy = ?, updated_at = ? WHERE id = ?")
+        .run(approvalPolicy, updatedAt, sessionId).changes > 0
+    );
+  }
+
   public updateIndex(sessionId: string, lastSeq: number, updatedAt: number): boolean {
     return (
       this.database
@@ -1096,6 +1258,32 @@ class SqliteSessionRepository implements SessionRepository {
       this.database
         .prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?")
         .run(title, updatedAt, sessionId).changes > 0
+    );
+  }
+
+  public updateWorktree(
+    sessionId: string,
+    input: UpdateSessionWorktreeInput,
+    updatedAt: number,
+  ): boolean {
+    const current = this.find(sessionId);
+    if (!current) return false;
+    return (
+      this.database
+        .prepare(
+          `UPDATE sessions
+           SET worktree_path = ?, worktree_branch = ?, worktree_base_ref = ?, worktree_state = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.worktreePath === undefined ? current.worktreePath : input.worktreePath,
+          input.worktreeBranch === undefined ? current.worktreeBranch : input.worktreeBranch,
+          input.worktreeBaseRef === undefined ? current.worktreeBaseRef : input.worktreeBaseRef,
+          input.worktreeState,
+          updatedAt,
+          sessionId,
+        ).changes > 0
     );
   }
 }
@@ -1188,10 +1376,12 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
 }
 
 export interface HarnessDatabase {
+  dispatchQueue: DispatchQueueRepository;
   dreaming: SqliteDreamingRepository;
   boardTasks: BoardTaskRepository;
   mcpServers: McpServerRepository;
   memories: SqliteMemoryRepository;
+  taskSessions: TaskSessionRepository;
   userProfiles: SqliteUserProfileRepository;
   appSettings: AppSettingRepository;
   authSessions: AuthSessionRepository;
@@ -1212,10 +1402,12 @@ export function openHarnessDatabase(databasePath: string): HarnessDatabase {
   runMigrations(database);
 
   return {
+    dispatchQueue: new SqliteDispatchQueueRepository(database),
     dreaming: new SqliteDreamingRepository(database),
     boardTasks: new SqliteBoardTaskRepository(database),
     mcpServers: new SqliteMcpServerRepository(database),
     memories: new SqliteMemoryRepository(database),
+    taskSessions: new SqliteTaskSessionRepository(database),
     userProfiles: new SqliteUserProfileRepository(database),
     appSettings: new SqliteAppSettingRepository(database),
     authSessions: new SqliteAuthSessionRepository(database),

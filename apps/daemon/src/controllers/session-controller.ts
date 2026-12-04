@@ -21,6 +21,7 @@ import type {
   SessionSubAgentParamsDto,
   StartRunDto,
   UpdateQueuedInputDto,
+  UpdateSessionApprovalPolicyDto,
   UpdateSessionDto,
   UpdateSessionModelDto,
 } from "../dto/session-dto.js";
@@ -251,6 +252,21 @@ export class SessionController {
     }
   };
 
+  public updateApprovalPolicy = async (
+    request: FastifyRequest<{ Body: UpdateSessionApprovalPolicyDto; Params: SessionParamsDto }>,
+    reply: FastifyReply,
+  ): Promise<FastifyReply | SessionVo> => {
+    if (!isMutationRequestAllowed(this.config, request)) return rejectMutation(reply);
+    try {
+      return await this.sessions.updateApprovalPolicy(
+        request.params.sessionId,
+        request.body.approvalPolicy,
+      );
+    } catch (error: unknown) {
+      return this.sendError(request, reply, error);
+    }
+  };
+
   public update = async (
     request: FastifyRequest<{ Body: UpdateSessionDto; Params: SessionParamsDto }>,
     reply: FastifyReply,
@@ -269,16 +285,12 @@ export class SessionController {
   ): Promise<FastifyReply | RunAcceptedVo> => {
     if (!isMutationRequestAllowed(this.config, request)) return rejectMutation(reply);
     try {
-      const accepted = await this.sessions.startRun(
-        request.params.sessionId,
-        {
-          attachments: request.body.attachments ?? [],
-          ...(request.body.mode === undefined ? {} : { mode: request.body.mode }),
-          prompt: request.body.prompt,
-          references: request.body.references ?? [],
-        },
-        request.body.boardTaskId,
-      );
+      const accepted = await this.sessions.startRun(request.params.sessionId, {
+        attachments: request.body.attachments ?? [],
+        ...(request.body.mode === undefined ? {} : { mode: request.body.mode }),
+        prompt: request.body.prompt,
+        references: request.body.references ?? [],
+      });
       return reply.status(202).send(accepted);
     } catch (error: unknown) {
       return this.sendError(request, reply, error);

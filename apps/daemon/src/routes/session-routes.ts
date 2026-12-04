@@ -46,6 +46,8 @@ import {
   StartRunDtoSchema,
   type UpdateQueuedInputDto,
   UpdateQueuedInputDtoSchema,
+  type UpdateSessionApprovalPolicyDto,
+  UpdateSessionApprovalPolicyDtoSchema,
   type UpdateSessionDto,
   UpdateSessionDtoSchema,
   type UpdateSessionModelDto,
@@ -239,6 +241,18 @@ export async function registerSessionRoutes(
       },
     },
     controller.updateModel,
+  );
+
+  server.patch<{ Body: UpdateSessionApprovalPolicyDto; Params: SessionParamsDto }>(
+    "/api/sessions/:sessionId/approval-policy",
+    {
+      schema: {
+        body: UpdateSessionApprovalPolicyDtoSchema,
+        params: SessionParamsDtoSchema,
+        response: { 200: SessionVoSchema, ...errors },
+      },
+    },
+    controller.updateApprovalPolicy,
   );
 
   server.post<{ Params: SessionCheckpointParamsDto }>(

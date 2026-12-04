@@ -1,7 +1,9 @@
 import { ApprovalRequestKind, UserInputRequestKind } from "@pi-harness/agent-runtime";
 import { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
 import { RunMode, UserContextReferenceKind } from "@pi-harness/agent-runtime/user-input";
+import { ApprovalPolicy } from "@pi-harness/policy";
 import { type Static, Type } from "typebox";
+import { WorktreeState } from "../schemas/board-task.js";
 
 export const HarnessEventVoSchema = Type.Object({
   data: Type.Unknown(),
@@ -15,6 +17,12 @@ export const HarnessEventVoSchema = Type.Object({
 });
 
 export const SessionVoSchema = Type.Object({
+  approvalPolicy: Type.Union([
+    Type.Literal(ApprovalPolicy.REQUEST_APPROVAL),
+    Type.Literal(ApprovalPolicy.AUTO_APPROVE),
+    Type.Literal(ApprovalPolicy.FULL_ACCESS),
+    Type.Null(),
+  ]),
   createdAt: Type.Integer({ minimum: 0 }),
   forkedFromEventSeq: Type.Optional(Type.Integer({ minimum: 1 })),
   forkedFromSessionId: Type.Optional(Type.String({ minLength: 1 })),
@@ -37,6 +45,16 @@ export const SessionVoSchema = Type.Object({
   updatedAt: Type.Integer({ minimum: 0 }),
   workspaceId: Type.String({ minLength: 1 }),
   workspaceRoot: Type.String({ minLength: 1 }),
+  worktreeBaseRef: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  worktreeBranch: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  worktreePath: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  worktreeState: Type.Union([
+    Type.Literal(WorktreeState.NONE),
+    Type.Literal(WorktreeState.ACTIVE),
+    Type.Literal(WorktreeState.MERGED),
+    Type.Literal(WorktreeState.CONFLICT),
+    Type.Literal(WorktreeState.CLEANED),
+  ]),
 });
 
 export type SessionVo = Static<typeof SessionVoSchema>;

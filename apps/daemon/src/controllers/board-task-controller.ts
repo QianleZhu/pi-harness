@@ -18,6 +18,7 @@ import {
 } from "../services/board-task-service.js";
 import { ProviderServiceError } from "../services/provider-service.js";
 import { SessionServiceError } from "../services/session-service.js";
+import { toDispatchQueueItemVo } from "../utils/dispatch-queue-payload.js";
 import { isMutationRequestAllowed, rejectMutation } from "../utils/request-security.js";
 import type { BoardTaskDetailVo, BoardTaskVo } from "../vo/board-task-vo.js";
 
@@ -40,10 +41,7 @@ function toBoardTaskDetailVo(task: BoardTaskDetailView): BoardTaskDetailVo {
       return commandPrefix === undefined ? rest : { ...rest, commandPrefix: [...commandPrefix] };
     }),
     pendingInputs: [...task.pendingInputs],
-    queueItems: task.queueItems.map((item) => ({
-      ...item,
-      rejectedSessionIds: [...item.rejectedSessionIds],
-    })),
+    queueItems: task.queueItems.map(toDispatchQueueItemVo),
   };
 }
 

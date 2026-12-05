@@ -15,6 +15,7 @@ import { registerAppSettingsRoutes } from "../routes/app-settings-routes.js";
 import { registerAuthRoutes } from "../routes/auth-routes.js";
 import { registerBoardTaskRoutes } from "../routes/board-task-routes.js";
 import { registerDesktopRoutes } from "../routes/desktop-routes.js";
+import { registerDispatchQueueRoutes } from "../routes/dispatch-queue-routes.js";
 import { registerHealthRoutes } from "../routes/health-routes.js";
 import { registerMcpRoutes } from "../routes/mcp-routes.js";
 import { registerMemoryRoutes } from "../routes/memory-routes.js";
@@ -23,6 +24,7 @@ import { registerSessionRoutes } from "../routes/session-routes.js";
 import { registerSkillConnectionRoutes } from "../routes/skill-connection-routes.js";
 import { registerTaskCenterRoutes } from "../routes/task-center-routes.js";
 import { registerWorkspaceRoutes } from "../routes/workspace-routes.js";
+import { DispatchSource, SessionRunDispatchStatus } from "../schemas/board-task.js";
 import { AppSettingsService } from "../services/app-settings-service.js";
 import { BoardTaskService } from "../services/board-task-service.js";
 import { ComputerUsePermissionService } from "../services/computer-use-permission-service.js";
@@ -38,6 +40,7 @@ import { MemoryRecorderService } from "../services/memory-recorder.js";
 import { ProviderService } from "../services/provider-service.js";
 import { SessionEventService } from "../services/session-event-service.js";
 import { SessionService } from "../services/session-service.js";
+import { SessionSlotScheduler } from "../services/session-slot-scheduler.js";
 import {
   resolvePluginAppCredential,
   SkillConnectionService,
@@ -165,7 +168,8 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     taskCenterBroker,
   );
   const sessionEvents = new SessionEventService(database.sessions, eventStore, broker, boardTasks);
-  // Run 开始在事件写入前登记，结束在 JSONL 持久化后进入待分析状态。
+  let slotScheduler: SessionSlotScheduler | undefined;
+  // Run 开始在事件写入前登记，结束在 JSONL 持久化后进入待分析状态；同步通知并发槽位调度器。
   sessionEvents.setRunLifecycleObserver((event, phase) => {
     if (!event.runId) return;
     if (phase === "before" && event.type === HarnessEventType.RUN_STARTED) {
@@ -185,6 +189,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
         event.type === HarnessEventType.RUN_ABORTED)
     ) {
       database.dreaming.recordRunEnd(event.runId, event.timestamp);
+      slotScheduler?.recordRunTerminalEvent(event);
     }
   });
   await sessionEvents.recoverInterruptedRuns();
@@ -269,25 +274,62 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     protectedPaths,
     database.dreaming,
   );
+  const initializedSlotScheduler = new SessionSlotScheduler(
+    database.dispatchQueue,
+    database.sessions,
+    database.taskSessions,
+    database.appSettings,
+    database.boardTasks,
+    taskCenterBroker,
+    {
+      followUpRun: (sessionId, runId, input) => sessions.followUpRun(sessionId, runId, input),
+      getActiveRunId: (sessionId) => agents.getActiveRunId(sessionId),
+      isSessionActive: (sessionId) => sessions.isSessionActive(sessionId),
+      startRun: (sessionId, input) => sessions.startRun(sessionId, input),
+      steerRun: (sessionId, runId, input) => sessions.steerRun(sessionId, runId, input),
+    },
+    boardTasks,
+    (error, context) => {
+      server.log.error({ err: error, ...context }, "Queued session run failed to start");
+    },
+  );
+  slotScheduler = initializedSlotScheduler;
+  boardTasks.setTaskSlotStateObserver((taskId, options) => {
+    initializedSlotScheduler.syncTaskSlot(taskId, options);
+  });
+  sessions.setRunSettledObserver((sessionId, runId) => {
+    initializedSlotScheduler.onSessionRunFinished(sessionId, runId);
+  });
+  appSettings.setConcurrencySettingsObserver(() => {
+    initializedSlotScheduler.onSettingsChanged();
+  });
+  const startupRecovery = initializedSlotScheduler.recoverOnStartup();
+  if (startupRecovery.queuePaused) {
+    server.log.info(
+      {
+        newlyPausedCount: startupRecovery.newlyPausedCount,
+        pausedCount: startupRecovery.pausedCount,
+      },
+      "Paused queued dispatch items after daemon restart",
+    );
+  }
   boardTasks.setSessionOperations({
     deliverPrompt: async (input) => {
-      const link = database.taskSessions.findBySessionId(input.sessionId);
-      if (agents.isSessionActive(input.sessionId) && link?.latestRunId) {
-        await sessions.followUpRun(input.sessionId, link.latestRunId, {
+      const result = await initializedSlotScheduler.enqueueOrDeliver({
+        input: {
           attachments: [],
           prompt: input.prompt,
           references: [],
-        });
-        return { runId: link.latestRunId };
-      }
-      const accepted = await sessions.startRun(input.sessionId, {
-        attachments: [],
-        prompt: input.prompt,
-        references: [],
+        },
+        sessionId: input.sessionId,
+        source: DispatchSource.SCHEDULER,
       });
-      return { runId: accepted.runId };
+      if (result.status === SessionRunDispatchStatus.QUEUED) {
+        return { queued: true };
+      }
+      return { runId: result.runId };
     },
-    isSessionActive: (sessionId) => agents.isSessionActive(sessionId),
+    isSessionActive: (sessionId) => sessions.isSessionActive(sessionId),
     stopSession: (sessionId, runId) => (runId === null ? false : agents.abort(sessionId, runId)),
   });
   dreamingWorker = new DreamingWorkerHost(
@@ -360,6 +402,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     computerUsePermissions.close();
     workspaces.close();
     await dreamingWorker.close();
+    initializedSlotScheduler.close();
     await sessions.close();
     await mcpServers.close();
     await mcpClients.close();
@@ -372,11 +415,12 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   await registerAuthRoutes(server, config, database.authSessions, fileOpen);
   await registerAppSettingsRoutes(server, config, appSettings, fileOpen, computerUsePermissions);
   await registerBoardTaskRoutes(server, config, boardTasks);
+  await registerDispatchQueueRoutes(server, config, initializedSlotScheduler);
   await registerHealthRoutes(server);
   await registerMcpRoutes(server, config, mcpServers, mcpDiagnostics, mcpOAuth);
   await registerMemoryRoutes(server, config, memories);
   await registerProviderRoutes(server, config, providers);
-  await registerSessionRoutes(server, config, sessions, broker);
+  await registerSessionRoutes(server, config, sessions, broker, initializedSlotScheduler);
   await registerSkillConnectionRoutes(server, config, skillConnections, skillGatewayToken);
   await registerTaskCenterRoutes(server, taskCenterBroker);
   await registerWorkspaceRoutes(server, config, workspaces);

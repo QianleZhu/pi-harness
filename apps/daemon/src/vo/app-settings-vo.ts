@@ -10,7 +10,7 @@ import {
   ReasoningSummaryDtoSchema,
   SandboxAllowedDomainsDtoSchema,
   SandboxProfileDtoSchema,
-  TaskCenterMaxConcurrentSessionsDtoSchema,
+  TaskCenterMaxConcurrentTasksDtoSchema,
 } from "../dto/app-settings-dto.js";
 
 export const FileOpenApplicationVoSchema = Type.Object({
@@ -65,14 +65,13 @@ export const AppSettingsVoSchema = Type.Object({
   fileOpenApplication: Type.Union([FileOpenApplicationVoSchema, Type.Null()]),
   fileOpenMode: FileOpenModeDtoSchema,
   isSubAgentEnabled: Type.Boolean(),
-  isTaskCenterHumanExtraSlotEnabled: Type.Boolean(),
   outputDetail: OutputDetailDtoSchema,
   reasoningSummary: ReasoningSummaryDtoSchema,
   sandboxAllowedDomains: SandboxAllowedDomainsDtoSchema,
   sandboxDeniedDomains: SandboxAllowedDomainsDtoSchema,
   sandboxProfile: SandboxProfileDtoSchema,
   schedulerModel: Type.Union([DefaultModelSettingDtoSchema, Type.Null()]),
-  taskCenterMaxConcurrentSessions: TaskCenterMaxConcurrentSessionsDtoSchema,
+  taskCenterMaxConcurrentTasks: TaskCenterMaxConcurrentTasksDtoSchema,
 });
 
 export type AppSettingsVo = Static<typeof AppSettingsVoSchema>;

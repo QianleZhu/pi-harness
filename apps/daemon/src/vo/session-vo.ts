@@ -3,7 +3,12 @@ import { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
 import { RunMode, UserContextReferenceKind } from "@pi-harness/agent-runtime/user-input";
 import { ApprovalPolicy } from "@pi-harness/policy";
 import { type Static, Type } from "typebox";
-import { WorktreeState } from "../schemas/board-task.js";
+import {
+  DispatchDeliveryMode,
+  SessionRunDispatchStatus,
+  WorktreeState,
+} from "../schemas/board-task.js";
+import { DispatchQueueItemVoSchema } from "./dispatch-queue-vo.js";
 
 export const HarnessEventVoSchema = Type.Object({
   data: Type.Unknown(),
@@ -182,6 +187,31 @@ export const QueuedRunInputVoSchema = Type.Object({
 export const QueuedRunInputListVoSchema = Type.Array(QueuedRunInputVoSchema);
 
 export type QueuedRunInputVo = Static<typeof QueuedRunInputVoSchema>;
+
+export const StartSessionRunVoSchema = Type.Union([
+  Type.Object({
+    runId: Type.String({ format: "uuid" }),
+    status: Type.Literal(SessionRunDispatchStatus.STARTED),
+    title: Type.String({ maxLength: 200, minLength: 1 }),
+  }),
+  Type.Object({
+    queueItem: DispatchQueueItemVoSchema,
+    status: Type.Literal(SessionRunDispatchStatus.QUEUED),
+    title: Type.String({ maxLength: 200, minLength: 1 }),
+  }),
+  Type.Object({
+    deliveryMode: Type.Union([
+      Type.Literal(DispatchDeliveryMode.FOLLOW_UP),
+      Type.Literal(DispatchDeliveryMode.STEER),
+    ]),
+    queuedInput: Type.Optional(QueuedRunInputVoSchema),
+    runId: Type.String({ format: "uuid" }),
+    status: Type.Literal(SessionRunDispatchStatus.DELIVERED),
+    title: Type.String({ maxLength: 200, minLength: 1 }),
+  }),
+]);
+
+export type StartSessionRunVo = Static<typeof StartSessionRunVoSchema>;
 
 export const PendingToolApprovalVoSchema = Type.Object({
   approvalId: Type.String({ format: "uuid" }),

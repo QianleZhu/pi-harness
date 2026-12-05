@@ -6,6 +6,8 @@ import { providerQueryOptions } from "../../models";
 import { appSettingsQueryOptions } from "../../settings";
 import type { BoardTask } from "../api/board-task-api";
 import { boardTaskQueryKeys } from "../api/board-task-queries";
+import { dispatchQueueQueryKeys } from "../api/dispatch-queue-queries";
+import { SessionRunDispatchStatus } from "../constants/dispatch-queue";
 import { resolveBoardTaskModelSelection } from "../utils/resolve-board-task-model";
 
 export function useStartBoardTask() {
@@ -25,28 +27,32 @@ export function useStartBoardTask() {
         title: task.title,
         workspaceId: task.workspaceId,
       });
-      const run = await startSessionRun(
-        session.id,
-        {
-          attachments: [],
-          mode: RunMode.DEFAULT,
-          prompt: task.objective || task.title,
-          references: [],
-        },
-        task.id,
-      );
+      const run = await startSessionRun(session.id, {
+        attachments: [],
+        mode: RunMode.DEFAULT,
+        prompt: task.objective || task.title,
+        references: [],
+      });
       return { run, session };
     },
     onError: (error: Error) => {
       toast.danger(error.message || "任务启动失败");
     },
     onSuccess: ({ run, session }) => {
+      const isQueued = run.status === SessionRunDispatchStatus.QUEUED;
       queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (current) => [
-        { ...session, isRunning: true, title: run.title },
+        { ...session, isRunning: !isQueued, title: run.title },
         ...(current ?? []).filter((item) => item.id !== session.id),
       ]);
       void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.list() });
-      toast.success("任务已开始执行");
+      if (isQueued) {
+        void queryClient.invalidateQueries({
+          queryKey: dispatchQueueQueryKeys.bySession(session.id),
+        });
+        toast("并发槽位已满，任务已加入待执行队列");
+      } else {
+        toast.success("任务已开始执行");
+      }
     },
   });
 }

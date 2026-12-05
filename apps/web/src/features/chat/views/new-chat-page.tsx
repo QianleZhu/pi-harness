@@ -1,5 +1,6 @@
 "use client";
 
+import { toast } from "@heroui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { SparklesText } from "@/components/ui/sparkles-text";
@@ -8,6 +9,7 @@ import {
   type ChatComposerSubmitInput,
 } from "@/features/chat/components/chat-composer";
 import { authSessionQueryOptions } from "../../auth";
+import { dispatchQueueQueryKeys, SessionRunDispatchStatus } from "../../board";
 import {
   createSession,
   type Session,
@@ -48,7 +50,7 @@ export function NewChatPage() {
         sessionQueryKeys.detail(session.id),
         stageOptimisticUserInput({ commands: [], events: [], lastPersistedSeq: 0, session }, input),
       );
-      const run = startSessionRun(session.id, input, draft?.boardTaskId);
+      const run = startSessionRun(session.id, input);
       router.history.push(`/${session.id}`);
       let accepted: Awaited<typeof run>;
       try {
@@ -60,11 +62,27 @@ export function NewChatPage() {
         );
         throw error;
       }
-      queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (current) =>
-        current?.map((item) =>
-          item.id === session.id ? { ...item, title: accepted.title } : item,
-        ),
-      );
+      if (accepted.status === SessionRunDispatchStatus.QUEUED) {
+        queryClient.setQueryData<SessionSnapshot>(
+          sessionQueryKeys.detail(session.id),
+          (snapshot) => (snapshot ? clearOptimisticUserInput(snapshot, input) : snapshot),
+        );
+        queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (current) =>
+          current?.map((item) =>
+            item.id === session.id ? { ...item, isRunning: false, title: accepted.title } : item,
+          ),
+        );
+        void queryClient.invalidateQueries({
+          queryKey: dispatchQueueQueryKeys.bySession(session.id),
+        });
+        toast("当前并发槽位已满，消息已加入待执行队列");
+      } else {
+        queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (current) =>
+          current?.map((item) =>
+            item.id === session.id ? { ...item, title: accepted.title } : item,
+          ),
+        );
+      }
       clearDraft();
       return session.id;
     },

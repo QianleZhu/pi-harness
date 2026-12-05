@@ -154,6 +154,8 @@ const SETTINGS_SECTIONS = [
 
 type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]["id"];
 
+const CONCURRENT_TASK_LIMIT_OPTIONS = Array.from({ length: 12 }, (_, index) => index + 1);
+
 function GeneralSettingsPanel() {
   const { setTheme, theme } = useAppTheme();
   const {
@@ -170,6 +172,7 @@ function GeneralSettingsPanel() {
   const isSubAgentEnabled = settings?.isSubAgentEnabled;
   const outputDetail = settings?.outputDetail;
   const reasoningSummary = settings?.reasoningSummary;
+  const taskCenterMaxConcurrentTasks = settings?.taskCenterMaxConcurrentTasks;
 
   const chooseFileOpenApplication = () => {
     void selectFileOpenApplication().catch((error: unknown) => {
@@ -488,6 +491,49 @@ function GeneralSettingsPanel() {
               </Switch.Control>
             </Switch.Content>
           </Switch>
+        )}
+      </SettingsRow>
+
+      <Separator />
+
+      <SettingsRow
+        description="同时占槽的未完成调度任务上限（运行中及等待审批、提问、验收或失败处理的任务均占槽，确认完成、归档或删除后释放）；普通独立会话与手动「直接发送」运行中不受此限制。"
+        title="最大并发任务数"
+      >
+        {taskCenterMaxConcurrentTasks === undefined ? (
+          <Skeleton aria-hidden className="h-10 w-full rounded-xl @xl/settings:w-40" />
+        ) : (
+          <Select
+            aria-label="最大并发任务数"
+            className="w-full @xl/settings:w-40"
+            isDisabled={isSaving("taskCenterMaxConcurrentTasks")}
+            selectedKey={String(taskCenterMaxConcurrentTasks)}
+            variant="secondary"
+            onSelectionChange={(key) => {
+              const parsed = Number(key);
+              if (!Number.isInteger(parsed) || parsed < 1 || parsed > 12) return;
+              void updateSettings({ taskCenterMaxConcurrentTasks: parsed }).catch(
+                (error: unknown) => {
+                  toast.danger(error instanceof Error ? error.message : "保存并发任务上限失败");
+                },
+              );
+            }}
+          >
+            <Select.Trigger>
+              <Select.Value />
+              <Select.Indicator />
+            </Select.Trigger>
+            <Select.Popover>
+              <ListBox>
+                {CONCURRENT_TASK_LIMIT_OPTIONS.map((count) => (
+                  <ListBox.Item id={String(count)} key={count} textValue={`${count} 个任务`}>
+                    <Label>{count} 个任务</Label>
+                    <ListBox.ItemIndicator />
+                  </ListBox.Item>
+                ))}
+              </ListBox>
+            </Select.Popover>
+          </Select>
         )}
       </SettingsRow>
     </section>

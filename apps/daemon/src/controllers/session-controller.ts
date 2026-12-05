@@ -25,12 +25,18 @@ import type {
   UpdateSessionDto,
   UpdateSessionModelDto,
 } from "../dto/session-dto.js";
+import { DispatchSource, SessionRunDispatchStatus } from "../schemas/board-task.js";
 import {
   HumanInteractionErrorCode,
   HumanInteractionServiceError,
 } from "../services/human-interaction-service.js";
 import { ProviderServiceError } from "../services/provider-service.js";
 import { type SessionService, SessionServiceError } from "../services/session-service.js";
+import {
+  DispatchQueueServiceError,
+  type SessionSlotScheduler,
+} from "../services/session-slot-scheduler.js";
+import { toDispatchQueueItemVo } from "../utils/dispatch-queue-payload.js";
 import { isMutationRequestAllowed, rejectMutation } from "../utils/request-security.js";
 import type {
   ForkSessionVo,
@@ -41,6 +47,7 @@ import type {
   SessionSearchResultVo,
   SessionSnapshotVo,
   SessionVo,
+  StartSessionRunVo,
   SubAgentEventsVo,
 } from "../vo/session-vo.js";
 
@@ -48,6 +55,7 @@ export class SessionController {
   public constructor(
     private readonly config: HarnessConfig,
     private readonly sessions: SessionService,
+    private readonly slotScheduler?: SessionSlotScheduler,
   ) {}
 
   public list = async (
@@ -282,16 +290,55 @@ export class SessionController {
   public startRun = async (
     request: FastifyRequest<{ Body: StartRunDto; Params: SessionParamsDto }>,
     reply: FastifyReply,
-  ): Promise<FastifyReply | RunAcceptedVo> => {
+  ): Promise<FastifyReply | StartSessionRunVo> => {
     if (!isMutationRequestAllowed(this.config, request)) return rejectMutation(reply);
     try {
-      const accepted = await this.sessions.startRun(request.params.sessionId, {
+      const input = {
         attachments: request.body.attachments ?? [],
         ...(request.body.mode === undefined ? {} : { mode: request.body.mode }),
         prompt: request.body.prompt,
         references: request.body.references ?? [],
+      };
+      if (this.slotScheduler === undefined) {
+        const accepted = await this.sessions.startRun(request.params.sessionId, input);
+        return reply.status(202).send({
+          ...accepted,
+          status: SessionRunDispatchStatus.STARTED,
+        });
+      }
+      const result = await this.slotScheduler.enqueueOrDeliver({
+        input,
+        ...(request.body.queueAction === undefined
+          ? {}
+          : { queueAction: request.body.queueAction }),
+        sessionId: request.params.sessionId,
+        source: DispatchSource.USER_DIRECT,
       });
-      return reply.status(202).send(accepted);
+      if (result.status === SessionRunDispatchStatus.QUEUED) {
+        return reply.status(202).send({
+          queueItem: toDispatchQueueItemVo(result.queueItem),
+          status: result.status,
+          title: result.title,
+        });
+      }
+      if (result.status === SessionRunDispatchStatus.DELIVERED) {
+        return reply.status(202).send({
+          deliveryMode: result.deliveryMode,
+          ...(result.queuedInput === undefined
+            ? {}
+            : {
+                queuedInput: {
+                  ...result.queuedInput,
+                  attachments: [...result.queuedInput.attachments],
+                  references: [...result.queuedInput.references],
+                },
+              }),
+          runId: result.runId,
+          status: result.status,
+          title: result.title,
+        });
+      }
+      return reply.status(202).send(result);
     } catch (error: unknown) {
       return this.sendError(request, reply, error);
     }
@@ -552,6 +599,16 @@ export class SessionController {
     if (error instanceof ProviderServiceError) {
       const status =
         error.code === "PROVIDER_NOT_FOUND" ? 404 : error.code === "PROVIDER_IN_USE" ? 409 : 400;
+      return reply.status(status).send({ code: error.code, message: error.message });
+    }
+
+    if (error instanceof DispatchQueueServiceError) {
+      const status =
+        error.code === "DISPATCH_QUEUE_ITEM_NOT_FOUND"
+          ? 404
+          : error.code === "BOARD_TASK_INVALID"
+            ? 400
+            : 409;
       return reply.status(status).send({ code: error.code, message: error.message });
     }
 

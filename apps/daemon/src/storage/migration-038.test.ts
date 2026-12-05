@@ -15,7 +15,7 @@ import {
   DispatchSource,
   WorktreeState,
 } from "../schemas/board-task.js";
-import { DEFAULT_TASK_CENTER_MAX_CONCURRENT_SESSIONS, openHarnessDatabase } from "./database.js";
+import { DEFAULT_TASK_CENTER_MAX_CONCURRENT_TASKS, openHarnessDatabase } from "./database.js";
 import { DATABASE_MIGRATIONS } from "./migrations.js";
 
 function createPre038Database(databasePath: string): DatabaseSync {
@@ -247,27 +247,24 @@ test("migration 038 clears legacy board_tasks without backfilling sessions, omit
 
     // 6. app_settings 新增键默认值与读写
     assert.equal(
-      database.appSettings.getTaskCenterMaxConcurrentSessions(),
-      DEFAULT_TASK_CENTER_MAX_CONCURRENT_SESSIONS,
+      database.appSettings.getTaskCenterMaxConcurrentTasks(),
+      DEFAULT_TASK_CENTER_MAX_CONCURRENT_TASKS,
     );
-    assert.equal(database.appSettings.isTaskCenterHumanExtraSlotEnabled(), true);
     assert.equal(database.appSettings.getSchedulerModel(), null);
 
-    database.appSettings.setTaskCenterMaxConcurrentSessions(6, now);
-    database.appSettings.setTaskCenterHumanExtraSlotEnabled(false, now);
+    database.appSettings.setTaskCenterMaxConcurrentTasks(6, now);
     database.appSettings.setSchedulerModel(
       { modelId: "gpt-mini", providerId: "openai", thinkingLevel: ThinkingLevel.LOW },
       now,
     );
-    assert.equal(database.appSettings.getTaskCenterMaxConcurrentSessions(), 6);
-    assert.equal(database.appSettings.isTaskCenterHumanExtraSlotEnabled(), false);
+    assert.equal(database.appSettings.getTaskCenterMaxConcurrentTasks(), 6);
     assert.deepEqual(database.appSettings.getSchedulerModel(), {
       modelId: "gpt-mini",
       providerId: "openai",
       thinkingLevel: ThinkingLevel.LOW,
     });
-    assert.throws(() => database.appSettings.setTaskCenterMaxConcurrentSessions(0, now));
-    assert.throws(() => database.appSettings.setTaskCenterMaxConcurrentSessions(13, now));
+    assert.throws(() => database.appSettings.setTaskCenterMaxConcurrentTasks(0, now));
+    assert.throws(() => database.appSettings.setTaskCenterMaxConcurrentTasks(13, now));
     database.appSettings.setSchedulerModel(null, now + 1);
     assert.equal(database.appSettings.getSchedulerModel(), null);
 

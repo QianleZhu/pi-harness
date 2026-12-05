@@ -69,14 +69,14 @@ export function reduceTaskSessionExecutionStatus(
   if (input.isRunning) {
     return TaskSessionExecutionStatus.RUNNING;
   }
-  if (input.pendingQueueCount > 0) {
-    return TaskSessionExecutionStatus.QUEUED;
-  }
   if (input.persistedStatus === TaskSessionExecutionStatus.FAILED) {
     return TaskSessionExecutionStatus.FAILED;
   }
   if (input.persistedStatus === TaskSessionExecutionStatus.ABORTED) {
     return TaskSessionExecutionStatus.ABORTED;
+  }
+  if (input.pendingQueueCount > 0) {
+    return TaskSessionExecutionStatus.QUEUED;
   }
   if (
     input.lastReportOutcome === TaskReportOutcome.BLOCKED ||

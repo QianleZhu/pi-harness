@@ -131,6 +131,8 @@ const AppSettingsSchema = Type.Object({
   sandboxAllowedDomains: SandboxAllowedDomainsSchema,
   sandboxDeniedDomains: SandboxAllowedDomainsSchema,
   sandboxProfile: SandboxProfileSchema,
+  schedulerModel: Type.Union([DefaultModelSettingSchema, Type.Null()]),
+  taskCenterMaxConcurrentTasks: Type.Integer({ maximum: 12, minimum: 1 }),
 });
 
 const UpdateAppSettingsSchema = Type.Object({
@@ -149,6 +151,8 @@ const UpdateAppSettingsSchema = Type.Object({
   sandboxAllowedDomains: Type.Optional(SandboxAllowedDomainsSchema),
   sandboxDeniedDomains: Type.Optional(SandboxAllowedDomainsSchema),
   sandboxProfile: Type.Optional(SandboxProfileSchema),
+  schedulerModel: Type.Optional(Type.Union([DefaultModelSettingSchema, Type.Null()])),
+  taskCenterMaxConcurrentTasks: Type.Optional(Type.Integer({ maximum: 12, minimum: 1 })),
 });
 
 export type AppSettings = Static<typeof AppSettingsSchema>;

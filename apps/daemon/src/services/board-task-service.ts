@@ -220,7 +220,10 @@ export interface RecordSessionReportInput {
 }
 
 export interface TaskSessionOperations {
-  deliverPrompt(input: { prompt: string; sessionId: string }): Promise<{ runId: string }>;
+  deliverPrompt(input: {
+    prompt: string;
+    sessionId: string;
+  }): Promise<{ queued?: boolean; runId?: string }>;
   isSessionActive(sessionId: string): boolean;
   stopSession(sessionId: string, runId: string | null): boolean;
 }
@@ -252,10 +255,16 @@ function extractUserMessagePrompt(event: HarnessEvent): string | null {
   return text.length > 0 ? text : null;
 }
 
+export interface TaskSlotSyncOptions {
+  allowAcquire?: boolean;
+}
+
 export class BoardTaskService {
   private readonly lastFailureReasonBySession = new Map<string, string>();
   private sessionOperations: TaskSessionOperations | null = null;
   private onTaskEnteredConfirmation: ((task: BoardTaskView) => void) | null = null;
+  private onTaskSlotStateChanged: ((taskId: string, options?: TaskSlotSyncOptions) => void) | null =
+    null;
 
   public constructor(
     private readonly tasks: BoardTaskRepository,
@@ -277,7 +286,14 @@ export class BoardTaskService {
     this.onTaskEnteredConfirmation = observer;
   }
 
+  public setTaskSlotStateObserver(
+    observer: (taskId: string, options?: TaskSlotSyncOptions) => void,
+  ): void {
+    this.onTaskSlotStateChanged = observer;
+  }
+
   public async list(filter: BoardTaskListFilter = {}): Promise<readonly BoardTaskView[]> {
+    //任务
     const records = this.tasks
       .list(filter)
       .toSorted(
@@ -286,28 +302,34 @@ export class BoardTaskService {
             (BOARD_TASK_STATUS_RANK.get(right.status) ?? 0) || right.updatedAt - left.updatedAt,
       );
     if (records.length === 0) return [];
-
+    // 所有任务对应的会话
     const allTaskSessions = this.taskSessions.listByTaskIds(records.map((task) => task.id));
     const sessionsByTaskId = new Map<string, TaskSessionRecord[]>();
     const allSessionIds: string[] = [];
-    const runsBySession = new Map<string, Set<string>>();
+    const latestRunBySession = new Map<string, Set<string>>();
+    //将task与对应的sessions进行归类
     for (const link of allTaskSessions) {
       const list = sessionsByTaskId.get(link.taskId) ?? [];
       list.push(link);
       sessionsByTaskId.set(link.taskId, list);
       allSessionIds.push(link.sessionId);
+      //再收集session下面最新的run
       if (link.latestRunId) {
-        const runs = runsBySession.get(link.sessionId) ?? new Set<string>();
-        runs.add(link.latestRunId);
-        runsBySession.set(link.sessionId, runs);
+        const run = latestRunBySession.get(link.sessionId) ?? new Set<string>();
+        run.add(link.latestRunId);
+        latestRunBySession.set(link.sessionId, run);
       }
     }
 
     const queueCounts = this.dispatchQueue.countPendingBySessionIds(allSessionIds);
     const eventsByRunId = new Map<string, readonly HarnessEvent[]>();
-    for (const [sessionId, runIds] of runsBySession) {
-      const loaded = await this.eventStore.loadRunEvents(sessionId, runIds, BOARD_TASK_EVENT_TYPES);
-      for (const [runId, runEvents] of loaded) eventsByRunId.set(runId, runEvents);
+    for (const [sessionId, latestRunId] of latestRunBySession) {
+      const loaded = await this.eventStore.loadRunEvents(
+        sessionId,
+        latestRunId,
+        BOARD_TASK_EVENT_TYPES,
+      );
+      for (const [latestRunId, runEvents] of loaded) eventsByRunId.set(latestRunId, runEvents);
     }
 
     return records.map((task) =>
@@ -409,6 +431,7 @@ export class BoardTaskService {
       });
     }
     const reconciled = this.reconcileTask(task.id, now);
+    this.onTaskSlotStateChanged?.(task.id);
     const view = await this.loadView(reconciled.task);
     this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view);
     return link;
@@ -451,6 +474,7 @@ export class BoardTaskService {
     if (!this.tasks.delete(taskId)) {
       throw new BoardTaskServiceError(BoardTaskErrorCode.NOT_FOUND, "看板任务不存在");
     }
+    this.onTaskSlotStateChanged?.(taskId);
     this.broker.publish(TaskCenterEventType.TASK_REMOVED, { taskId });
   }
 
@@ -531,6 +555,11 @@ export class BoardTaskService {
       }
     }
 
+    if (input.status !== undefined || input.archived !== undefined) {
+      this.onTaskSlotStateChanged?.(taskId, {
+        allowAcquire: input.archived === false,
+      });
+    }
     const view = await this.loadView(updated);
     this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view);
     return view;
@@ -628,12 +657,26 @@ export class BoardTaskService {
       }
     }
     if (cancelledCount > 0) {
-      this.broker.publish(TaskCenterEventType.QUEUE_CHANGED, { taskId: task.id });
+      this.broker.publish(TaskCenterEventType.QUEUE_CHANGED, {
+        taskId: task.id,
+      });
     }
     const reconciled = this.reconcileTask(task.id, now);
+    this.onTaskSlotStateChanged?.(task.id);
     const detail = await this.buildDetailView(reconciled.task);
     this.broker.publish(TaskCenterEventType.TASK_UPSERTED, this.stripDetailFields(detail));
     return detail;
+  }
+
+  /** 队列状态变更后若会话已关联 Task，则重新归约并广播 task.upserted。 */
+  public syncSessionQueueChanged(sessionId: string): BoardTaskRecord | null {
+    const link = this.taskSessions.findBySessionId(sessionId);
+    if (!link) return null;
+    const task = this.tasks.find(link.taskId);
+    if (!task) return null;
+    const reconciled = this.reconcileTask(task.id, Date.now());
+    this.publishTaskUpsertedAsync(reconciled.task);
+    return reconciled.task;
   }
 
   /** 已关联会话自动生成标题后，若任务标题未锁定则同步更新。 */
@@ -700,6 +743,9 @@ export class BoardTaskService {
       updatedAt: timestamp,
     });
     const reconciled = this.reconcileTask(link.taskId, timestamp);
+    if (reconciled.task.status !== reconciled.previousStatus) {
+      this.onTaskSlotStateChanged?.(link.taskId);
+    }
     const view = await this.loadView(reconciled.task);
     this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view);
     if (reconciled.becameConfirmation) {
@@ -864,7 +910,9 @@ export class BoardTaskService {
       runningOverrides.set(link.sessionId, false);
     }
 
-    const reconciled = this.reconcileTask(link.taskId, event.timestamp, { runningOverrides });
+    const reconciled = this.reconcileTask(link.taskId, event.timestamp, {
+      runningOverrides,
+    });
     const view = await this.loadView(reconciled.task, runningOverrides);
 
     const isAttentionEvent = ATTENTION_EVENT_TYPES.has(event.type);
@@ -874,6 +922,9 @@ export class BoardTaskService {
 
     if (isAttentionEvent || stateChanged) {
       this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view, event.timestamp);
+    }
+    if (stateChanged) {
+      this.onTaskSlotStateChanged?.(link.taskId);
     }
     if (isAttentionEvent || reconciled.task.attentionKind !== reconciled.previousAttentionKind) {
       this.broker.publish(

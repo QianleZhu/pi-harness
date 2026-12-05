@@ -1022,6 +1022,13 @@ export class RunCoordinator {
     }
   }
 
+  /** 判断当前活动 Run 下的根执行与运行中子 Agent 是否全部阻塞在人工审批/输入等待上。 */
+  public areAllExecutionsBlocked(blockedExecutionIds: ReadonlySet<string>): boolean {
+    if (this.activeRun === null) return false;
+    if (this.subAgents === null) return blockedExecutionIds.has("root");
+    return this.subAgents.areAllExecutionsBlocked(blockedExecutionIds);
+  }
+
   /** 只中止匹配的活动 Run，同时取消准备、根 Agent、排队转向和子 Agent。 */
   public abort(runId: RunId): boolean {
     if (this.activeRun?.runId !== runId) return false;

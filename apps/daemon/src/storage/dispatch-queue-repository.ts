@@ -77,6 +77,7 @@ export interface DispatchQueueRepository {
   cancel(itemId: string, updatedAt: number): boolean;
   cancelPendingBySession(sessionId: string, updatedAt: number): number;
   countPendingBySessionIds(sessionIds: readonly string[]): ReadonlyMap<string, number>;
+  delete(itemId: string): boolean;
   enqueue(record: CreateDispatchQueueRecord): DispatchQueueRecord;
   find(itemId: string): DispatchQueueRecord | null;
   list(filter?: DispatchQueueListFilter): readonly DispatchQueueRecord[];
@@ -179,6 +180,13 @@ export class SqliteDispatchQueueRepository implements DispatchQueueRepository {
       .all(...sessionIds, DispatchQueueStatus.QUEUED, DispatchQueueStatus.PAUSED) as DatabaseRow[];
     return new Map(
       rows.map((row) => [readString(row, "session_id"), readInteger(row, "pending_count")]),
+    );
+  }
+
+  public delete(itemId: string): boolean {
+    return (
+      this.database.prepare("DELETE FROM session_dispatch_queue WHERE id = ?").run(itemId).changes >
+      0
     );
   }
 

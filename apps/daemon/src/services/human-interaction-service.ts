@@ -52,30 +52,62 @@ export interface PendingInteractionFilter {
   sessionId?: string;
 }
 
+export interface HumanInteractionLifecycleHooks {
+  acquireResumeSlot?: (sessionId: string, signal: AbortSignal) => Promise<void>;
+  onInteractionRequested?: (sessionId: string) => void;
+  onInteractionSettled?: (sessionId: string) => void;
+}
+
+export interface HumanInteractionServiceOptions {
+  approvalTimeoutMs?: number;
+  inputTimeoutMs?: number;
+}
+
 interface PendingApprovalEntry {
   cancel: (reason?: unknown) => void;
+  reject: (reason?: unknown) => void;
   removeAbortListener: () => void;
   request: PendingToolApproval;
   resolve: (decision: ApprovalDecisionValue) => void;
+  signal: AbortSignal | undefined;
   timeout: NodeJS.Timeout;
 }
 
 interface PendingInputEntry {
   cancel: (reason?: unknown) => void;
+  reject: (reason?: unknown) => void;
   removeAbortListener: () => void;
   request: PendingUserInput;
   resolve: (result: UserInputToolResult) => void;
+  signal: AbortSignal | undefined;
   timeout: NodeJS.Timeout;
 }
 
+interface ResumingInteractionEntry {
+  cancel: (reason?: unknown) => void;
+}
+
 export class HumanInteractionService {
+  private readonly approvalTimeoutMs: number;
+  private readonly inputTimeoutMs: number;
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
   private readonly pendingInputs = new Map<string, PendingInputEntry>();
+  private readonly resumingEntries = new Map<string, ResumingInteractionEntry>();
   private readonly resolvedIds = new Set<string>();
+  private hooks: HumanInteractionLifecycleHooks | null = null;
+
+  public constructor(options: HumanInteractionServiceOptions = {}) {
+    this.approvalTimeoutMs = options.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS;
+    this.inputTimeoutMs = options.inputTimeoutMs ?? INPUT_TIMEOUT_MS;
+  }
+
+  public setLifecycleHooks(hooks: HumanInteractionLifecycleHooks | null): void {
+    this.hooks = hooks;
+  }
 
   public requestApproval: ToolApprovalRequester = (request, signal): ToolApprovalHandle => {
     signal?.throwIfAborted();
-    const expiresAt = Date.now() + APPROVAL_TIMEOUT_MS;
+    const expiresAt = Date.now() + this.approvalTimeoutMs;
     let resolveResult!: (decision: ApprovalDecisionValue) => void;
     let rejectResult!: (reason?: unknown) => void;
     const result = new Promise<ApprovalDecisionValue>((resolve, reject) => {
@@ -86,33 +118,40 @@ export class HumanInteractionService {
 
     const cancel = (reason: unknown = new DOMException("工具审批已取消", "AbortError")) => {
       const entry = this.pendingApprovals.get(request.approvalId);
-      if (entry === undefined) return;
-      clearTimeout(entry.timeout);
-      this.pendingApprovals.delete(request.approvalId);
-      entry.removeAbortListener();
-      rejectResult(reason);
+      if (entry !== undefined) {
+        clearTimeout(entry.timeout);
+        this.pendingApprovals.delete(request.approvalId);
+        entry.removeAbortListener();
+        this.hooks?.onInteractionSettled?.(request.sessionId);
+        rejectResult(reason);
+        return;
+      }
+      this.resumingEntries.get(request.approvalId)?.cancel(reason);
     };
     const abort = () => cancel(signal?.reason);
     const timeout = setTimeout(
       () => this.settleApproval(request.approvalId, ApprovalDecision.EXPIRED),
-      APPROVAL_TIMEOUT_MS,
+      this.approvalTimeoutMs,
     );
     timeout.unref();
     this.pendingApprovals.set(request.approvalId, {
       cancel,
+      reject: rejectResult,
       removeAbortListener: () => signal?.removeEventListener("abort", abort),
       request: { ...request, expiresAt },
       resolve: resolveResult,
+      signal,
       timeout,
     });
     signal?.addEventListener("abort", abort, { once: true });
+    this.hooks?.onInteractionRequested?.(request.sessionId);
 
     return { cancel, expiresAt, result };
   };
 
   public requestInput: HumanInputRequester = (request, signal): HumanInputHandle => {
     signal?.throwIfAborted();
-    const expiresAt = Date.now() + INPUT_TIMEOUT_MS;
+    const expiresAt = Date.now() + this.inputTimeoutMs;
     let resolveResult!: (result: UserInputToolResult) => void;
     let rejectResult!: (reason?: unknown) => void;
     const result = new Promise<UserInputToolResult>((resolve, reject) => {
@@ -123,22 +162,21 @@ export class HumanInteractionService {
 
     const cancel = (reason: unknown = new DOMException("用户输入已取消", "AbortError")) => {
       const entry = this.pendingInputs.get(request.inputId);
-      if (entry === undefined) return;
-      clearTimeout(entry.timeout);
-      this.pendingInputs.delete(request.inputId);
-      entry.removeAbortListener();
-      rejectResult(reason);
+      if (entry !== undefined) {
+        clearTimeout(entry.timeout);
+        this.pendingInputs.delete(request.inputId);
+        entry.removeAbortListener();
+        this.hooks?.onInteractionSettled?.(request.sessionId);
+        rejectResult(reason);
+        return;
+      }
+      this.resumingEntries.get(request.inputId)?.cancel(reason);
     };
     const abort = () => cancel(signal?.reason);
-    const timeout = setTimeout(() => {
-      const entry = this.pendingInputs.get(request.inputId);
-      if (entry === undefined) return;
-      clearTimeout(entry.timeout);
-      entry.removeAbortListener();
-      this.pendingInputs.delete(request.inputId);
-      this.rememberResolved(request.inputId);
-      resolveResult({ status: "expired" });
-    }, INPUT_TIMEOUT_MS);
+    const timeout = setTimeout(
+      () => this.settleInput(request.inputId, { status: "expired" }),
+      this.inputTimeoutMs,
+    );
     timeout.unref();
     const pendingRequest: PendingUserInput = { ...request, expiresAt };
     const eventRequest = {
@@ -151,12 +189,15 @@ export class HumanInteractionService {
     };
     this.pendingInputs.set(request.inputId, {
       cancel,
+      reject: rejectResult,
       removeAbortListener: () => signal?.removeEventListener("abort", abort),
       request: pendingRequest,
       resolve: resolveResult,
+      signal,
       timeout,
     });
     signal?.addEventListener("abort", abort, { once: true });
+    this.hooks?.onInteractionRequested?.(request.sessionId);
 
     return { cancel, expiresAt, request: eventRequest, result };
   };
@@ -268,16 +309,13 @@ export class HumanInteractionService {
         );
       }
     }
-    clearTimeout(entry.timeout);
-    entry.removeAbortListener();
-    this.pendingInputs.delete(inputId);
-    this.rememberResolved(inputId);
-    entry.resolve({ ...submission, status: "submitted" });
+    this.settleInput(inputId, { ...submission, status: "submitted" });
   }
 
   public close(): void {
     for (const entry of [...this.pendingApprovals.values()]) entry.cancel();
     for (const entry of [...this.pendingInputs.values()]) entry.cancel();
+    for (const entry of [...this.resumingEntries.values()]) entry.cancel();
     this.resolvedIds.clear();
   }
 
@@ -296,11 +334,92 @@ export class HumanInteractionService {
   private settleApproval(approvalId: string, decision: ApprovalDecisionValue): void {
     const entry = this.pendingApprovals.get(approvalId);
     if (entry === undefined) return;
+    // 先立即停止超时计时器，避免排队等待并发槽位期间误触发 5 分钟超时。
     clearTimeout(entry.timeout);
     entry.removeAbortListener();
     this.pendingApprovals.delete(approvalId);
     this.rememberResolved(approvalId);
-    entry.resolve(decision);
+    this.hooks?.onInteractionSettled?.(entry.request.sessionId);
+    this.finishWithResumeSlot(
+      approvalId,
+      entry.request.sessionId,
+      entry.signal,
+      () => entry.resolve(decision),
+      entry.reject,
+    );
+  }
+
+  private settleInput(inputId: string, result: UserInputToolResult): void {
+    const entry = this.pendingInputs.get(inputId);
+    if (entry === undefined) return;
+    clearTimeout(entry.timeout);
+    entry.removeAbortListener();
+    this.pendingInputs.delete(inputId);
+    this.rememberResolved(inputId);
+    this.hooks?.onInteractionSettled?.(entry.request.sessionId);
+    this.finishWithResumeSlot(
+      inputId,
+      entry.request.sessionId,
+      entry.signal,
+      () => entry.resolve(result),
+      entry.reject,
+    );
+  }
+
+  private finishWithResumeSlot(
+    interactionId: string,
+    sessionId: string,
+    signal: AbortSignal | undefined,
+    onReady: () => void,
+    onReject: (reason?: unknown) => void,
+  ): void {
+    const acquireResumeSlot = this.hooks?.acquireResumeSlot;
+    if (acquireResumeSlot === undefined) {
+      onReady();
+      return;
+    }
+    if (signal?.aborted) {
+      onReject(signal.reason);
+      return;
+    }
+    const resumeController = new AbortController();
+    let settled = false;
+    const cleanup = () => {
+      this.resumingEntries.delete(interactionId);
+      signal?.removeEventListener("abort", onSignalAbort);
+    };
+    const cancelResume = (reason: unknown = new DOMException("交互恢复已取消", "AbortError")) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resumeController.abort(reason);
+      onReject(reason);
+    };
+    const onSignalAbort = () => cancelResume(signal?.reason);
+    this.resumingEntries.set(interactionId, { cancel: cancelResume });
+    signal?.addEventListener("abort", onSignalAbort, { once: true });
+
+    let promise: Promise<void>;
+    try {
+      promise = acquireResumeSlot(sessionId, resumeController.signal);
+    } catch (error: unknown) {
+      cancelResume(error);
+      return;
+    }
+    promise.then(
+      () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        onReady();
+      },
+      (reason: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        onReject(reason);
+      },
+    );
   }
 
   private rememberResolved(id: string): void {

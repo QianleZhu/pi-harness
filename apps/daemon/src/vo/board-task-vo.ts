@@ -2,10 +2,6 @@ import { type Static, Type } from "typebox";
 import { ApprovalPolicyDtoSchema } from "../dto/app-settings-dto.js";
 import {
   BoardTaskStatus,
-  DispatchDeliveryMode,
-  DispatchPriority,
-  DispatchQueueStatus,
-  DispatchSource,
   TaskAttentionKind,
   TaskReportOutcome,
   TaskSessionExecutionStatus,
@@ -13,7 +9,10 @@ import {
   WorkspaceIsolationMode,
   WorktreeState,
 } from "../schemas/board-task.js";
+import { type DispatchQueueItemVo, DispatchQueueItemVoSchema } from "./dispatch-queue-vo.js";
 import { PendingToolApprovalVoSchema, PendingUserInputVoSchema } from "./session-vo.js";
+
+export { type DispatchQueueItemVo, DispatchQueueItemVoSchema };
 
 const NullableApprovalPolicyVoSchema = Type.Union([ApprovalPolicyDtoSchema, Type.Null()]);
 
@@ -95,44 +94,6 @@ export const TaskSessionVoSchema = Type.Object({
   worktreeState: WorktreeStateVoSchema,
 });
 export type TaskSessionVo = Static<typeof TaskSessionVoSchema>;
-
-export const DispatchQueueItemVoSchema = Type.Object({
-  createdAt: Type.Integer({ minimum: 0 }),
-  deliveryMode: Type.Union([
-    Type.Literal(DispatchDeliveryMode.NEW_RUN),
-    Type.Literal(DispatchDeliveryMode.FOLLOW_UP),
-    Type.Literal(DispatchDeliveryMode.STEER),
-  ]),
-  dispatchedRunId: Type.Union([Type.String({ format: "uuid" }), Type.Null()]),
-  handbackCount: Type.Integer({ minimum: 0 }),
-  id: Type.String({ format: "uuid" }),
-  originImMessageId: Type.Union([Type.String(), Type.Null()]),
-  pauseReason: Type.Union([Type.String(), Type.Null()]),
-  payloadJson: Type.String(),
-  position: Type.Integer({ minimum: 0 }),
-  priority: Type.Union([
-    Type.Literal(DispatchPriority.NORMAL),
-    Type.Literal(DispatchPriority.HUMAN_WAKE),
-    Type.Literal(DispatchPriority.FORCE_NOW),
-  ]),
-  rejectedSessionIds: Type.Array(Type.String()),
-  sessionId: Type.String({ format: "uuid" }),
-  source: Type.Union([
-    Type.Literal(DispatchSource.SCHEDULER),
-    Type.Literal(DispatchSource.USER_DIRECT),
-    Type.Literal(DispatchSource.HANDBACK_RETRY),
-    Type.Literal(DispatchSource.SYSTEM_REMINDER),
-  ]),
-  status: Type.Union([
-    Type.Literal(DispatchQueueStatus.QUEUED),
-    Type.Literal(DispatchQueueStatus.PAUSED),
-    Type.Literal(DispatchQueueStatus.DISPATCHED),
-    Type.Literal(DispatchQueueStatus.CANCELLED),
-  ]),
-  taskId: Type.String({ format: "uuid" }),
-  updatedAt: Type.Integer({ minimum: 0 }),
-});
-export type DispatchQueueItemVo = Static<typeof DispatchQueueItemVoSchema>;
 
 export const BoardTaskVoSchema = Type.Object({
   approvalPolicy: NullableApprovalPolicyVoSchema,

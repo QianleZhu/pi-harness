@@ -30,17 +30,18 @@ export interface AppSettings {
   fileOpenApplication: Omit<FileOpenApplicationSetting, "path"> | null;
   fileOpenMode: FileOpenMode;
   isSubAgentEnabled: boolean;
-  isTaskCenterHumanExtraSlotEnabled: boolean;
   outputDetail: OutputDetail;
   reasoningSummary: ReasoningSummary;
   sandboxAllowedDomains: string[];
   sandboxDeniedDomains: string[];
   sandboxProfile: SandboxProfileValue;
   schedulerModel: DefaultModelSetting | null;
-  taskCenterMaxConcurrentSessions: number;
+  taskCenterMaxConcurrentTasks: number;
 }
 
 export class AppSettingsService {
+  private onConcurrencySettingsChanged: (() => void) | null = null;
+
   public constructor(
     private readonly settings: AppSettingRepository,
     private readonly globalRoot: string,
@@ -48,6 +49,10 @@ export class AppSettingsService {
     private readonly onExecutionPolicyChanged: () => Promise<void>,
     private readonly isDreamingActive: () => boolean = () => false,
   ) {}
+
+  public setConcurrencySettingsObserver(observer: () => void): void {
+    this.onConcurrencySettingsChanged = observer;
+  }
 
   public async get(): Promise<AppSettings> {
     const fileOpenApplication = this.settings.getFileOpenApplication();
@@ -63,14 +68,13 @@ export class AppSettingsService {
         : null,
       fileOpenMode: this.settings.getFileOpenMode(),
       isSubAgentEnabled: this.settings.isSubAgentEnabled(),
-      isTaskCenterHumanExtraSlotEnabled: this.settings.isTaskCenterHumanExtraSlotEnabled(),
       outputDetail: this.settings.getOutputDetail(),
       reasoningSummary: this.settings.getReasoningSummary(),
       sandboxAllowedDomains: sandboxPolicy.network.allowedDomains,
       sandboxDeniedDomains: sandboxPolicy.network.deniedDomains,
       sandboxProfile: sandboxPolicy.profile,
       schedulerModel: this.settings.getSchedulerModel(),
-      taskCenterMaxConcurrentSessions: this.settings.getTaskCenterMaxConcurrentSessions(),
+      taskCenterMaxConcurrentTasks: this.settings.getTaskCenterMaxConcurrentTasks(),
     };
   }
 
@@ -97,17 +101,13 @@ export class AppSettingsService {
     if (input.isSubAgentEnabled !== undefined) {
       this.settings.setSubAgentEnabled(input.isSubAgentEnabled, updatedAt);
     }
-    if (input.isTaskCenterHumanExtraSlotEnabled !== undefined) {
-      this.settings.setTaskCenterHumanExtraSlotEnabled(
-        input.isTaskCenterHumanExtraSlotEnabled,
-        updatedAt,
-      );
-    }
-    if (input.taskCenterMaxConcurrentSessions !== undefined) {
-      this.settings.setTaskCenterMaxConcurrentSessions(
-        input.taskCenterMaxConcurrentSessions,
-        updatedAt,
-      );
+    if (input.taskCenterMaxConcurrentTasks !== undefined) {
+      const changed =
+        input.taskCenterMaxConcurrentTasks !== this.settings.getTaskCenterMaxConcurrentTasks();
+      this.settings.setTaskCenterMaxConcurrentTasks(input.taskCenterMaxConcurrentTasks, updatedAt);
+      if (changed) {
+        this.onConcurrencySettingsChanged?.();
+      }
     }
     if (input.defaultModel !== undefined) {
       this.settings.setDefaultModel(input.defaultModel, updatedAt);

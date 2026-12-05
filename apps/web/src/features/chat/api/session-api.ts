@@ -15,11 +15,28 @@ import {
   UserContextReferenceKind,
   type UserInputSubmission,
 } from "@pi-harness/agent-runtime/user-input";
+import {
+  ApprovalPolicy,
+  type ApprovalPolicy as ApprovalPolicyValue,
+} from "@pi-harness/policy/approval-policy";
 import { type Static, Type } from "typebox";
 import { Value } from "typebox/value";
 import { apiRequest } from "../../../api/request";
+import {
+  DispatchDeliveryMode,
+  DispatchQueueItemSchema,
+  type DispatchQueueSubmitAction,
+  SessionRunDispatchStatus,
+} from "../../board";
+
+const ApprovalPolicySchema = Type.Union([
+  Type.Literal(ApprovalPolicy.REQUEST_APPROVAL),
+  Type.Literal(ApprovalPolicy.AUTO_APPROVE),
+  Type.Literal(ApprovalPolicy.FULL_ACCESS),
+]);
 
 const SessionSchema = Type.Object({
+  approvalPolicy: Type.Union([ApprovalPolicySchema, Type.Null()]),
   createdAt: Type.Integer({ minimum: 0 }),
   forkedFromEventSeq: Type.Optional(Type.Integer({ minimum: 1 })),
   forkedFromSessionId: Type.Optional(Type.String({ minLength: 1 })),
@@ -123,6 +140,28 @@ const QueuedRunInputSchema = Type.Object({
   ),
 });
 const QueuedRunInputListSchema = Type.Array(QueuedRunInputSchema);
+const StartSessionRunResultSchema = Type.Union([
+  Type.Object({
+    runId: Type.String({ minLength: 1 }),
+    status: Type.Literal(SessionRunDispatchStatus.STARTED),
+    title: Type.String({ maxLength: 200, minLength: 1 }),
+  }),
+  Type.Object({
+    queueItem: DispatchQueueItemSchema,
+    status: Type.Literal(SessionRunDispatchStatus.QUEUED),
+    title: Type.String({ maxLength: 200, minLength: 1 }),
+  }),
+  Type.Object({
+    deliveryMode: Type.Union([
+      Type.Literal(DispatchDeliveryMode.FOLLOW_UP),
+      Type.Literal(DispatchDeliveryMode.STEER),
+    ]),
+    queuedInput: Type.Optional(QueuedRunInputSchema),
+    runId: Type.String({ minLength: 1 }),
+    status: Type.Literal(SessionRunDispatchStatus.DELIVERED),
+    title: Type.String({ maxLength: 200, minLength: 1 }),
+  }),
+]);
 
 export type Session = Static<typeof SessionSchema>;
 export interface SessionSnapshotEventMetadata {
@@ -147,6 +186,7 @@ export interface OptimisticSessionUserInput {
 }
 export type SessionSearchResult = Static<typeof SessionSearchResultSchema>;
 export type RunAccepted = Static<typeof RunAcceptedSchema>;
+export type StartSessionRunResult = Static<typeof StartSessionRunResultSchema>;
 
 export interface CreateSessionInput {
   modelId: string;
@@ -282,18 +322,35 @@ export async function updateSessionModel(
   );
 }
 
+export async function updateSessionApprovalPolicy(
+  sessionId: string,
+  approvalPolicy: ApprovalPolicyValue | null,
+): Promise<Session> {
+  return readSession(
+    await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/approval-policy`, {
+      body: JSON.stringify({ approvalPolicy }),
+      method: "PATCH",
+    }),
+  );
+}
+
 export async function startSessionRun(
   sessionId: string,
   input: RunUserInput,
-  boardTaskId?: string,
-): Promise<RunAccepted> {
+  queueAction?: DispatchQueueSubmitAction,
+): Promise<StartSessionRunResult> {
   const body = (await (
     await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/runs`, {
-      body: JSON.stringify({ ...input, ...(boardTaskId ? { boardTaskId } : {}) }),
+      body: JSON.stringify({
+        ...input,
+        ...(queueAction === undefined ? {} : { queueAction }),
+      }),
       method: "POST",
     })
   ).json()) as unknown;
-  if (!Value.Check(RunAcceptedSchema, body)) throw new Error("daemon 返回了无效的 Run 响应");
+  if (!Value.Check(StartSessionRunResultSchema, body)) {
+    throw new Error("daemon 返回了无效的 Run 响应");
+  }
   return body;
 }
 

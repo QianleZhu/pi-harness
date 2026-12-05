@@ -54,6 +54,7 @@ import {
   UpdateSessionModelDtoSchema,
 } from "../dto/session-dto.js";
 import type { SessionService } from "../services/session-service.js";
+import type { SessionSlotScheduler } from "../services/session-slot-scheduler.js";
 import type { SessionEventBroker } from "../sse/session-event-broker.js";
 import { ApiErrorVoSchema } from "../vo/auth-vo.js";
 import {
@@ -70,6 +71,7 @@ import {
   SessionSnapshotVoSchema,
   SessionUsageStatisticsVoSchema,
   SessionVoSchema,
+  StartSessionRunVoSchema,
   SubAgentEventsVoSchema,
 } from "../vo/session-vo.js";
 
@@ -78,8 +80,9 @@ export async function registerSessionRoutes(
   config: HarnessConfig,
   sessions: SessionService,
   broker: SessionEventBroker,
+  slotScheduler?: SessionSlotScheduler,
 ): Promise<void> {
-  const controller = new SessionController(config, sessions);
+  const controller = new SessionController(config, sessions, slotScheduler);
   const eventsController = new SessionEventsController(sessions, broker);
   const errors = {
     400: ApiErrorVoSchema,
@@ -273,7 +276,7 @@ export async function registerSessionRoutes(
       schema: {
         body: StartRunDtoSchema,
         params: SessionParamsDtoSchema,
-        response: { 202: RunAcceptedVoSchema, ...errors },
+        response: { 202: StartSessionRunVoSchema, ...errors },
       },
     },
     controller.startRun,

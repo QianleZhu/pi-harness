@@ -1,11 +1,8 @@
 "use client";
 
-import {
-  ChatConversation,
-  ChatMessage as ChatMessagePrimitive,
-} from "@agile-avocation/ui-pro";
+import { ChatConversation, ChatMessage as ChatMessagePrimitive } from "@agile-avocation/ui-pro";
 import { CodeFork } from "@gravity-ui/icons";
-import { Button, Chip, Skeleton, Tooltip } from "@heroui/react";
+import { Button, Chip, Skeleton, Tooltip, toast } from "@heroui/react";
 import type { ApprovalResponseDecision } from "@pi-harness/agent-runtime/harness-event";
 import {
   HarnessEventType,
@@ -13,25 +10,30 @@ import {
 } from "@pi-harness/agent-runtime/harness-event";
 import { collectForkableEvents } from "@pi-harness/agent-runtime/session-fork";
 import type { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
-import type {
-  RunUserInput,
-  UserInputSubmission,
-} from "@pi-harness/agent-runtime/user-input";
+import type { RunUserInput, UserInputSubmission } from "@pi-harness/agent-runtime/user-input";
+import { BusySubmitBehavior, type QueuedRunInput } from "@pi-harness/agent-runtime/user-input";
 import {
-  BusySubmitBehavior,
-  type QueuedRunInput,
-} from "@pi-harness/agent-runtime/user-input";
+  ApprovalPolicy,
+  type ApprovalPolicy as ApprovalPolicyValue,
+} from "@pi-harness/policy/approval-policy";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+  cancelDispatchQueueItem,
+  DispatchDeliveryMode,
+  DispatchQueueList,
+  DispatchQueueSubmitAction,
+  dispatchQueueQueryKeys,
+  dispatchQueueQueryOptions,
+  resumeAllDispatchQueue,
+  runDispatchQueueItemNow,
+  SessionRunDispatchStatus,
+  updateDispatchQueueItem,
+  useTaskCenterEvents,
+} from "../../board";
+import { appSettingsQueryOptions } from "../../settings";
 import {
   abortSessionRun,
   abortSubAgent,
@@ -43,10 +45,12 @@ import {
   type Session,
   type SessionSnapshot,
   type SessionSnapshotEventMetadata,
+  type StartSessionRunResult,
   startSessionRun,
   steerQueuedSessionRunInput,
   steerSessionRun,
   updateQueuedSessionRunInput,
+  updateSessionApprovalPolicy,
   updateSessionModel,
 } from "../api/session-api";
 import {
@@ -54,18 +58,13 @@ import {
   sessionQueryKeys,
   sessionSnapshotQueryOptions,
 } from "../api/session-queries";
-import {
-  ChatComposer,
-  type ChatComposerProps,
-} from "../components/chat-composer";
+import { ChatComposer, type ChatComposerProps } from "../components/chat-composer";
 import { ChatNavbarActions } from "../components/chat-navbar-actions";
 import { ChatTraceView } from "../components/chat-trace-view";
 import { CommandTasksPopover } from "../components/command-tasks-popover";
 import { ConversationTurnToc } from "../components/conversation-turn-toc";
-import {
-  ThreadMessageList,
-  type ThreadMessageListHandle,
-} from "../components/thread-message-list";
+import { SessionApprovalPolicyMenu } from "../components/session-approval-policy-menu";
+import { ThreadMessageList, type ThreadMessageListHandle } from "../components/thread-message-list";
 import { ToolApprovalCard } from "../components/tool-approval-card";
 import { UserInputCard } from "../components/user-input-card";
 import { WorkingStatePanel } from "../components/working-state-panel";
@@ -125,11 +124,7 @@ export function ChatPageSkeleton() {
           <ChatMessagePrimitive.User>
             <ChatMessagePrimitive.Bubble className="w-[min(72%,26rem)]">
               <ChatMessagePrimitive.Content>
-                <Skeleton
-                  animationType="none"
-                  aria-hidden
-                  className="h-4 w-full rounded-full"
-                />
+                <Skeleton animationType="none" aria-hidden className="h-4 w-full rounded-full" />
               </ChatMessagePrimitive.Content>
             </ChatMessagePrimitive.Bubble>
           </ChatMessagePrimitive.User>
@@ -138,21 +133,9 @@ export function ChatPageSkeleton() {
             <ChatMessagePrimitive.Assistant>
               <ChatMessagePrimitive.Body>
                 <ChatMessagePrimitive.Content className="flex flex-col gap-3 py-1">
-                  <Skeleton
-                    animationType="none"
-                    aria-hidden
-                    className="h-4 w-full rounded-full"
-                  />
-                  <Skeleton
-                    animationType="none"
-                    aria-hidden
-                    className="h-4 w-[82%] rounded-full"
-                  />
-                  <Skeleton
-                    animationType="none"
-                    aria-hidden
-                    className="h-4 w-[58%] rounded-full"
-                  />
+                  <Skeleton animationType="none" aria-hidden className="h-4 w-full rounded-full" />
+                  <Skeleton animationType="none" aria-hidden className="h-4 w-[82%] rounded-full" />
+                  <Skeleton animationType="none" aria-hidden className="h-4 w-[58%] rounded-full" />
                 </ChatMessagePrimitive.Content>
               </ChatMessagePrimitive.Body>
             </ChatMessagePrimitive.Assistant>
@@ -167,18 +150,10 @@ export function ChatPageSkeleton() {
         />
         <div className="mx-auto w-full max-w-[714px]">
           <div className="flex min-h-[120px] flex-col justify-between rounded-[32px] bg-field p-4 shadow-field">
-            <Skeleton
-              animationType="none"
-              aria-hidden
-              className="h-4 w-44 rounded-full"
-            />
+            <Skeleton animationType="none" aria-hidden className="h-4 w-44 rounded-full" />
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2">
-                <Skeleton
-                  animationType="none"
-                  aria-hidden
-                  className="size-8 rounded-full"
-                />
+                <Skeleton animationType="none" aria-hidden className="size-8 rounded-full" />
                 <Skeleton
                   animationType="none"
                   aria-hidden
@@ -190,11 +165,7 @@ export function ChatPageSkeleton() {
                   className="hidden h-8 w-36 rounded-full sm:block"
                 />
               </div>
-              <Skeleton
-                animationType="none"
-                aria-hidden
-                className="size-8 shrink-0 rounded-full"
-              />
+              <Skeleton animationType="none" aria-hidden className="size-8 shrink-0 rounded-full" />
             </div>
           </div>
           <Skeleton
@@ -212,6 +183,9 @@ export function ChatPage({ sessionId }: ChatPageProps) {
   const queryClient = useQueryClient();
   const activeView = useChatPageViewStore((state) => state.activeView);
   const snapshotQuery = useQuery(sessionSnapshotQueryOptions(sessionId));
+  const appSettingsQuery = useQuery(appSettingsQueryOptions());
+  const dispatchQueueQuery = useQuery(dispatchQueueQueryOptions({ sessionId }));
+  useTaskCenterEvents(true);
   //获取当前会话的全部消息
   const snapshot = snapshotQuery.data;
   const isSnapshotReady = snapshot !== undefined;
@@ -224,34 +198,22 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     isSnapshotReady,
     snapshot?.lastPersistedSeq ?? 0,
   );
-  const clearSearchTarget = useChatSearchTargetStore(
-    (state) => state.clearTarget,
-  );
+  const clearSearchTarget = useChatSearchTargetStore((state) => state.clearTarget);
   const searchTarget = useChatSearchTargetStore((state) =>
     state.target?.sessionId === sessionId ? state.target : null,
   );
   const shouldReduceMotion = useReducedMotion();
-  const transition = shouldReduceMotion
-    ? { duration: 0 }
-    : CHAT_VIEW_TRANSITION;
+  const transition = shouldReduceMotion ? { duration: 0 } : CHAT_VIEW_TRANSITION;
   const eventMetadata = snapshot
     ? selectSessionEventMetadata(snapshot)
     : EMPTY_SESSION_EVENT_METADATA;
   const events = eventMetadata.stableEvents;
   const stateEvents = eventMetadata.stableEvents;
-  const activeEvents = useMemo(
-    () => selectActiveSessionEvents(stateEvents),
-    [stateEvents],
-  );
-  const projectedMessages = useMemo(
-    () => sessionEventsToMessages(eventMetadata),
-    [eventMetadata],
-  );
+  const activeEvents = useMemo(() => selectActiveSessionEvents(stateEvents), [stateEvents]);
+  const projectedMessages = useMemo(() => sessionEventsToMessages(eventMetadata), [eventMetadata]);
   const messages = useMemo(() => {
     if (!snapshot?.optimisticUserInputs?.length) return projectedMessages;
-    const optimisticMessages = snapshot.optimisticUserInputs.map(
-      optimisticUserInputToMessage,
-    );
+    const optimisticMessages = snapshot.optimisticUserInputs.map(optimisticUserInputToMessage);
     const loadingIndex = projectedMessages.findLastIndex(
       (message) => message.type === ChatMessageType.LOADING,
     );
@@ -275,18 +237,9 @@ export function ChatPage({ sessionId }: ChatPageProps) {
   const lastConversationTurnId = messages.findLast(
     (message) => message.type === ChatMessageType.USER,
   )?.id;
-  const usage = useMemo(
-    () => summarizeSessionUsage(activeEvents),
-    [activeEvents],
-  );
-  const workingState = useMemo(
-    () => readSessionWorkingState(activeEvents),
-    [activeEvents],
-  );
-  const eventActiveRunId = useMemo(
-    () => findActiveRunId(activeEvents),
-    [activeEvents],
-  );
+  const usage = useMemo(() => summarizeSessionUsage(activeEvents), [activeEvents]);
+  const workingState = useMemo(() => readSessionWorkingState(activeEvents), [activeEvents]);
+  const eventActiveRunId = useMemo(() => findActiveRunId(activeEvents), [activeEvents]);
   const pendingApprovalTool = useMemo(() => {
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index];
@@ -301,10 +254,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     return undefined;
   }, [messages]);
   const pendingApproval = pendingApprovalTool?.approval;
-  const pendingUserInput = useMemo(
-    () => findPendingUserInput(activeEvents),
-    [activeEvents],
-  );
+  const pendingUserInput = useMemo(() => findPendingUserInput(activeEvents), [activeEvents]);
   const pendingInputAgent = pendingUserInput?.executionId
     ? messages.find(
         (message) =>
@@ -313,12 +263,9 @@ export function ChatPage({ sessionId }: ChatPageProps) {
       )
     : undefined;
   const pendingInputAgentName =
-    pendingInputAgent?.type === ChatMessageType.SUBAGENT
-      ? pendingInputAgent.name
-      : undefined;
+    pendingInputAgent?.type === ChatMessageType.SUBAGENT ? pendingInputAgent.name : undefined;
   const conversationRef = useRef<HTMLDivElement>(null);
-  const [conversationElement, setConversationElement] =
-    useState<HTMLDivElement | null>(null);
+  const [conversationElement, setConversationElement] = useState<HTMLDivElement | null>(null);
   const conversationContentRef = useRef<HTMLDivElement>(null);
   const messageListRef = useRef<ThreadMessageListHandle>(null);
   const shouldFollowConversationRef = useRef(true);
@@ -331,9 +278,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     sessionId: string;
     turnId: string;
   } | null>(null);
-  const [positionedSessionId, setPositionedSessionId] = useState<string | null>(
-    null,
-  );
+  const [positionedSessionId, setPositionedSessionId] = useState<string | null>(null);
   const [acceptedRun, setAcceptedRun] = useState<{
     runId: string;
     sessionId: string;
@@ -357,27 +302,20 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     const conversation = conversationRef.current;
     if (!conversation) return;
     const distanceFromBottom =
-      conversation.scrollHeight -
-      conversation.scrollTop -
-      conversation.clientHeight;
+      conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight;
     if (distanceFromBottom > 0) {
       conversation.scrollTop = conversation.scrollHeight;
     }
     const remainingDistance =
-      conversation.scrollHeight -
-      conversation.scrollTop -
-      conversation.clientHeight;
+      conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight;
     if (remainingDistance <= 1) {
       setPositionedSessionId(sessionId);
     }
   }, [sessionId]);
-  const handleConversationRef = useCallback(
-    (element: HTMLDivElement | null) => {
-      conversationRef.current = element;
-      setConversationElement(element);
-    },
-    [],
-  );
+  const handleConversationRef = useCallback((element: HTMLDivElement | null) => {
+    conversationRef.current = element;
+    setConversationElement(element);
+  }, []);
 
   useEffect(() => {
     if (activeView !== ChatPageView.CONVERSATION) return;
@@ -390,8 +328,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
       }
     };
     window.addEventListener("pointerdown", handlePointerDown, true);
-    return () =>
-      window.removeEventListener("pointerdown", handlePointerDown, true);
+    return () => window.removeEventListener("pointerdown", handlePointerDown, true);
   }, [activeView, stopFollowingConversation]);
 
   useLayoutEffect(() => {
@@ -452,42 +389,145 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     }
   }, [activeView, followConversationToBottom, isSnapshotReady, messages]);
 
-  const startMutation = useMutation({
-    mutationFn: ({
-      input,
-      sessionId,
-    }: {
-      input: RunUserInput;
-      sessionId: string;
-    }) => startSessionRun(sessionId, input),
-    onError: (_error, { input, sessionId }) => {
-      queryClient.setQueryData<SessionSnapshot>(
-        sessionQueryKeys.detail(sessionId),
-        (snapshot) =>
+  const startMutation = useMutation<
+    StartSessionRunResult,
+    Error,
+    { input: RunUserInput; queueAction?: DispatchQueueSubmitAction; sessionId: string },
+    { stagedOptimistic: boolean }
+  >({
+    mutationFn: ({ input, queueAction, sessionId }) =>
+      startSessionRun(sessionId, input, queueAction),
+    onError: (_error, { input, sessionId }, context) => {
+      if (context?.stagedOptimistic) {
+        queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.detail(sessionId), (snapshot) =>
           snapshot ? clearOptimisticUserInput(snapshot, input) : snapshot,
-      );
+        );
+      }
       void queryClient.invalidateQueries({ queryKey: sessionQueryKeys.list() });
     },
-    onMutate: ({ input, sessionId }) => {
+    onMutate: ({ input, queueAction, sessionId }) => {
       setAcceptedRun(null);
-      queryClient.setQueryData<SessionSnapshot>(
-        sessionQueryKeys.detail(sessionId),
-        (snapshot) =>
-          snapshot ? stageOptimisticUserInput(snapshot, input) : snapshot,
+      if (queueAction === DispatchQueueSubmitAction.APPEND) {
+        return { stagedOptimistic: false };
+      }
+      queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.detail(sessionId), (snapshot) =>
+        snapshot ? stageOptimisticUserInput(snapshot, input) : snapshot,
       );
-      queryClient.setQueryData<readonly Session[]>(
-        sessionQueryKeys.list(),
-        (sessions) =>
-          sessions?.map((session) =>
-            session.id === sessionId
-              ? { ...session, isRunning: true }
-              : session,
-          ),
+      queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (sessions) =>
+        sessions?.map((session) =>
+          session.id === sessionId ? { ...session, isRunning: true } : session,
+        ),
       );
+      return { stagedOptimistic: true };
     },
-    onSuccess: (accepted, { sessionId }) =>
-      setAcceptedRun({ runId: accepted.runId, sessionId }),
+    onSuccess: (accepted, { input, sessionId }, context) => {
+      if (accepted.status === SessionRunDispatchStatus.QUEUED) {
+        if (context?.stagedOptimistic) {
+          queryClient.setQueryData<SessionSnapshot>(
+            sessionQueryKeys.detail(sessionId),
+            (snapshot) => (snapshot ? clearOptimisticUserInput(snapshot, input) : snapshot),
+          );
+          queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (sessions) =>
+            sessions?.map((session) =>
+              session.id === sessionId
+                ? { ...session, isRunning: false, title: accepted.title }
+                : session,
+            ),
+          );
+        }
+        void queryClient.invalidateQueries({
+          queryKey: dispatchQueueQueryKeys.bySession(sessionId),
+        });
+        toast("消息已加入待执行队列");
+        return;
+      }
+      if (accepted.status === SessionRunDispatchStatus.DELIVERED) {
+        if (accepted.deliveryMode === DispatchDeliveryMode.FOLLOW_UP && context?.stagedOptimistic) {
+          queryClient.setQueryData<SessionSnapshot>(
+            sessionQueryKeys.detail(sessionId),
+            (snapshot) => (snapshot ? clearOptimisticUserInput(snapshot, input) : snapshot),
+          );
+          void queryClient.invalidateQueries({
+            queryKey: sessionQueryKeys.queuedInputs(sessionId, accepted.runId),
+          });
+        }
+        setAcceptedRun({ runId: accepted.runId, sessionId });
+        return;
+      }
+      setAcceptedRun({ runId: accepted.runId, sessionId });
+    },
   });
+  const approvalPolicyMutation = useMutation({
+    mutationFn: (approvalPolicy: ApprovalPolicyValue | null) =>
+      updateSessionApprovalPolicy(sessionId, approvalPolicy),
+    onError: (error: unknown) => {
+      toast.danger(error instanceof Error ? error.message : "更新会话审批档位失败");
+    },
+    onSuccess: (updatedSession) => {
+      queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.detail(sessionId), (current) =>
+        current
+          ? {
+              ...current,
+              session: {
+                ...current.session,
+                approvalPolicy: updatedSession.approvalPolicy,
+                updatedAt: updatedSession.updatedAt,
+              },
+            }
+          : current,
+      );
+      queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (current) =>
+        current?.map((item) =>
+          item.id === sessionId
+            ? {
+                ...item,
+                approvalPolicy: updatedSession.approvalPolicy,
+                updatedAt: updatedSession.updatedAt,
+              }
+            : item,
+        ),
+      );
+      toast.success("已更新会话审批档位，将在下一次运行时生效");
+    },
+  });
+  const handleUpdateDispatchQueueItem = useCallback(
+    async (itemId: string, prompt: string) => {
+      await updateDispatchQueueItem(itemId, prompt);
+      await queryClient.invalidateQueries({
+        queryKey: dispatchQueueQueryKeys.bySession(sessionId),
+      });
+    },
+    [queryClient, sessionId],
+  );
+  const handleCancelDispatchQueueItem = useCallback(
+    async (itemId: string) => {
+      await cancelDispatchQueueItem(itemId);
+      await queryClient.invalidateQueries({
+        queryKey: dispatchQueueQueryKeys.bySession(sessionId),
+      });
+    },
+    [queryClient, sessionId],
+  );
+  const handleRunDispatchQueueItemNow = useCallback(
+    async (itemId: string) => {
+      const result = await runDispatchQueueItemNow(itemId);
+      await queryClient.invalidateQueries({
+        queryKey: dispatchQueueQueryKeys.bySession(sessionId),
+      });
+      if (result.started && result.runId) {
+        setAcceptedRun({ runId: result.runId, sessionId });
+      } else {
+        toast("当前无法立即执行该消息，原队列未变更");
+      }
+    },
+    [queryClient, sessionId],
+  );
+  const handleResumeAllDispatchQueue = useCallback(async () => {
+    await resumeAllDispatchQueue();
+    await queryClient.invalidateQueries({
+      queryKey: dispatchQueueQueryKeys.all,
+    });
+  }, [queryClient]);
   const abortMutation = useMutation({
     mutationFn: (runId: string) => abortSessionRun(sessionId, runId),
   });
@@ -506,18 +546,13 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     },
     onMutate: ({ sessionId }) => {
       setAcceptedRun(null);
-      queryClient.setQueryData<readonly Session[]>(
-        sessionQueryKeys.list(),
-        (sessions) =>
-          sessions?.map((session) =>
-            session.id === sessionId
-              ? { ...session, isRunning: true }
-              : session,
-          ),
+      queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (sessions) =>
+        sessions?.map((session) =>
+          session.id === sessionId ? { ...session, isRunning: true } : session,
+        ),
       );
     },
-    onSuccess: (accepted, { sessionId }) =>
-      setAcceptedRun({ runId: accepted.runId, sessionId }),
+    onSuccess: (accepted, { sessionId }) => setAcceptedRun({ runId: accepted.runId, sessionId }),
   });
   const followUpMutation = useMutation({
     mutationFn: ({ input, runId }: { input: RunUserInput; runId: string }) =>
@@ -531,17 +566,13 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     mutationFn: ({ input, runId }: { input: RunUserInput; runId: string }) =>
       steerSessionRun(sessionId, runId, input),
     onError: (_error, { input }) => {
-      queryClient.setQueryData<SessionSnapshot>(
-        sessionQueryKeys.detail(sessionId),
-        (snapshot) =>
-          snapshot ? clearOptimisticUserInput(snapshot, input) : snapshot,
+      queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.detail(sessionId), (snapshot) =>
+        snapshot ? clearOptimisticUserInput(snapshot, input) : snapshot,
       );
     },
     onMutate: ({ input }) => {
-      queryClient.setQueryData<SessionSnapshot>(
-        sessionQueryKeys.detail(sessionId),
-        (snapshot) =>
-          snapshot ? stageOptimisticUserInput(snapshot, input) : snapshot,
+      queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.detail(sessionId), (snapshot) =>
+        snapshot ? stageOptimisticUserInput(snapshot, input) : snapshot,
       );
     },
   });
@@ -558,19 +589,13 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     onSuccess: (updated, { runId }) => {
       queryClient.setQueryData<readonly QueuedRunInput[]>(
         sessionQueryKeys.queuedInputs(sessionId, runId),
-        (items) =>
-          items?.map((item) => (item.id === updated.id ? updated : item)),
+        (items) => items?.map((item) => (item.id === updated.id ? updated : item)),
       );
     },
   });
   const removeQueuedInputMutation = useMutation({
-    mutationFn: ({
-      queuedInputId,
-      runId,
-    }: {
-      queuedInputId: string;
-      runId: string;
-    }) => removeQueuedSessionRunInput(sessionId, runId, queuedInputId),
+    mutationFn: ({ queuedInputId, runId }: { queuedInputId: string; runId: string }) =>
+      removeQueuedSessionRunInput(sessionId, runId, queuedInputId),
     onSuccess: (_, { queuedInputId, runId }) => {
       queryClient.setQueryData<readonly QueuedRunInput[]>(
         sessionQueryKeys.queuedInputs(sessionId, runId),
@@ -579,13 +604,8 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     },
   });
   const steerQueuedInputMutation = useMutation({
-    mutationFn: ({
-      queuedInputId,
-      runId,
-    }: {
-      queuedInputId: string;
-      runId: string;
-    }) => steerQueuedSessionRunInput(sessionId, runId, queuedInputId),
+    mutationFn: ({ queuedInputId, runId }: { queuedInputId: string; runId: string }) =>
+      steerQueuedSessionRunInput(sessionId, runId, queuedInputId),
     onSuccess: (_, { queuedInputId, runId }) => {
       queryClient.setQueryData<readonly QueuedRunInput[]>(
         sessionQueryKeys.queuedInputs(sessionId, runId),
@@ -594,27 +614,21 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     },
   });
   const cacheSession = (session: Session) => {
-    queryClient.setQueryData<SessionSnapshot>(
-      sessionQueryKeys.detail(sessionId),
-      (current) => (current ? { ...current, session } : current),
+    queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.detail(sessionId), (current) =>
+      current ? { ...current, session } : current,
     );
-    queryClient.setQueryData<SessionSnapshot>(
-      sessionQueryKeys.trace(sessionId),
-      (current) => (current ? { ...current, session } : current),
+    queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.trace(sessionId), (current) =>
+      current ? { ...current, session } : current,
     );
-    queryClient.setQueryData<readonly Session[]>(
-      sessionQueryKeys.list(),
-      (sessions) =>
-        sessions?.map((item) =>
-          item.id === session.id
-            ? {
-                ...session,
-                ...(item.isRunning === undefined
-                  ? {}
-                  : { isRunning: item.isRunning }),
-              }
-            : item,
-        ),
+    queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (sessions) =>
+      sessions?.map((item) =>
+        item.id === session.id
+          ? {
+              ...session,
+              ...(item.isRunning === undefined ? {} : { isRunning: item.isRunning }),
+            }
+          : item,
+      ),
     );
   };
   const modelMutation = useMutation({
@@ -652,8 +666,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     }) => resolveUserInput(sessionId, runId, inputId, submission),
   });
 
-  const acceptedRunId =
-    acceptedRun?.sessionId === sessionId ? acceptedRun.runId : null;
+  const acceptedRunId = acceptedRun?.sessionId === sessionId ? acceptedRun.runId : null;
   const isAcceptedRunFinished = useMemo(
     () =>
       acceptedRunId !== null &&
@@ -666,19 +679,15 @@ export function ChatPage({ sessionId }: ChatPageProps) {
       ),
     [acceptedRunId, events],
   );
-  const acceptedRunIdWhileStarting = isAcceptedRunFinished
-    ? null
-    : acceptedRunId;
+  const acceptedRunIdWhileStarting = isAcceptedRunFinished ? null : acceptedRunId;
   const activeRunId = eventActiveRunId ?? acceptedRunIdWhileStarting;
   const queuedInputsQuery = useQuery({
     ...queuedSessionRunInputsQueryOptions(sessionId, activeRunId ?? "inactive"),
     enabled: activeRunId !== null,
   });
   const status =
-    (startMutation.isPending &&
-      startMutation.variables.sessionId === sessionId) ||
-    (retryMutation.isPending &&
-      retryMutation.variables.sessionId === sessionId) ||
+    (startMutation.isPending && startMutation.variables.sessionId === sessionId) ||
+    (retryMutation.isPending && retryMutation.variables.sessionId === sessionId) ||
     (activeRunId && eventActiveRunId === null) ||
     (snapshot?.optimisticUserInputs?.length && eventActiveRunId === null)
       ? "submitted"
@@ -698,8 +707,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     >
   >(
     () => ({
-      onModelChange: (selection) =>
-        modelMutation.mutateAsync(selection).then(() => undefined),
+      onModelChange: (selection) => modelMutation.mutateAsync(selection).then(() => undefined),
       onStopRun: () =>
         activeRunId
           ? abortMutation.mutateAsync(activeRunId)
@@ -718,17 +726,19 @@ export function ChatPage({ sessionId }: ChatPageProps) {
               runId: activeRunId,
             })
           : Promise.reject(new Error("活动 Run 不存在")),
-      onSubmitMessage: ({ busySubmitBehavior, ...input }) => {
+      onSubmitMessage: ({ busySubmitBehavior, queueAction, ...input }) => {
         if (!activeRunId) {
           return startMutation
-            .mutateAsync({ input, sessionId })
+            .mutateAsync({
+              input,
+              ...(queueAction === undefined ? {} : { queueAction }),
+              sessionId,
+            })
             .then(() => undefined);
         }
         return busySubmitBehavior === BusySubmitBehavior.STEER
           ? steerMutation.mutateAsync({ input, runId: activeRunId })
-          : followUpMutation
-              .mutateAsync({ input, runId: activeRunId })
-              .then(() => undefined);
+          : followUpMutation.mutateAsync({ input, runId: activeRunId }).then(() => undefined);
       },
       onUpdateQueuedInput: (queuedInputId, prompt) =>
         activeRunId
@@ -761,20 +771,11 @@ export function ChatPage({ sessionId }: ChatPageProps) {
         references: [],
       };
       if (!activeRunId) {
-        return startMutation
-          .mutateAsync({ input, sessionId })
-          .then(() => undefined);
+        return startMutation.mutateAsync({ input, sessionId }).then(() => undefined);
       }
-      return followUpMutation
-        .mutateAsync({ input, runId: activeRunId })
-        .then(() => undefined);
+      return followUpMutation.mutateAsync({ input, runId: activeRunId }).then(() => undefined);
     },
-    [
-      activeRunId,
-      followUpMutation.mutateAsync,
-      sessionId,
-      startMutation.mutateAsync,
-    ],
+    [activeRunId, followUpMutation.mutateAsync, sessionId, startMutation.mutateAsync],
   );
 
   const handleRetryUserMessage = useCallback(
@@ -791,14 +792,12 @@ export function ChatPage({ sessionId }: ChatPageProps) {
 
   useEffect(() => {
     if (!isSnapshotReady) return;
-    queryClient.setQueryData<readonly Session[]>(
-      sessionQueryKeys.list(),
-      (sessions) =>
-        sessions?.map((session) =>
-          session.id === sessionId && session.isRunning !== isSessionRunning
-            ? { ...session, isRunning: isSessionRunning }
-            : session,
-        ),
+    queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (sessions) =>
+      sessions?.map((session) =>
+        session.id === sessionId && session.isRunning !== isSessionRunning
+          ? { ...session, isRunning: isSessionRunning }
+          : session,
+      ),
     );
   }, [isSessionRunning, isSnapshotReady, queryClient, sessionId]);
 
@@ -866,11 +865,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
               </Button>
             </Tooltip>
           ) : (
-            <Chip
-              className="hidden max-w-44 sm:inline-flex"
-              size="sm"
-              variant="soft"
-            >
+            <Chip className="hidden max-w-44 sm:inline-flex" size="sm" variant="soft">
               <CodeFork aria-hidden className="size-3 shrink-0" />
               <span className="truncate">父会话已删除</span>
             </Chip>
@@ -898,14 +893,16 @@ export function ChatPage({ sessionId }: ChatPageProps) {
             </Tooltip.Content>
           </Tooltip>
         ) : null}
+        <SessionApprovalPolicyMenu
+          globalPolicy={appSettingsQuery.data?.approvalPolicy ?? ApprovalPolicy.REQUEST_APPROVAL}
+          isDisabled={approvalPolicyMutation.isPending}
+          value={snapshot.session.approvalPolicy}
+          onChange={(policy) => approvalPolicyMutation.mutate(policy)}
+        />
         <CommandTasksPopover commands={snapshot.commands} />
       </ChatNavbarActions>
       <div className="session-scrollbars relative h-[calc(100svh-var(--chat-navbar-height,64px))] overflow-hidden">
-        <div
-          aria-hidden={!isPageReady}
-          className="flex h-full flex-col"
-          inert={!isPageReady}
-        >
+        <div aria-hidden={!isPageReady} className="flex h-full flex-col" inert={!isPageReady}>
           <div className="@container/conversation relative min-h-0 flex-1 overflow-hidden">
             <AnimatePresence initial={false} mode="wait">
               <motion.div
@@ -924,8 +921,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                     initial="instant"
                     resize="instant"
                     onPointerDown={(event) => {
-                      if (event.target === event.currentTarget)
-                        stopFollowingConversation();
+                      if (event.target === event.currentTarget) stopFollowingConversation();
                     }}
                     onScroll={(event) => {
                       const conversation = event.currentTarget;
@@ -934,8 +930,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                         conversation.scrollTop -
                         conversation.clientHeight;
                       conversationScrollPositionRef.current = {
-                        isAtBottom:
-                          distanceFromBottom <= CHAT_AUTO_SCROLL_THRESHOLD_PX,
+                        isAtBottom: distanceFromBottom <= CHAT_AUTO_SCROLL_THRESHOLD_PX,
                         scrollTop: conversation.scrollTop,
                         sessionId,
                       };
@@ -943,19 +938,16 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                         distanceFromBottom <= 1
                           ? lastConversationTurnId
                           : messageListRef.current?.getTurnIdAtOffset(
-                              conversation.scrollTop +
-                                conversation.clientHeight * 0.25,
+                              conversation.scrollTop + conversation.clientHeight * 0.25,
                             );
                       if (turnId) {
                         setActiveConversationTurn((current) =>
-                          current?.sessionId === sessionId &&
-                          current.turnId === turnId
+                          current?.sessionId === sessionId && current.turnId === turnId
                             ? current
                             : { sessionId, turnId },
                         );
                       }
-                      const isNearBottom =
-                        distanceFromBottom <= CHAT_AUTO_SCROLL_THRESHOLD_PX;
+                      const isNearBottom = distanceFromBottom <= CHAT_AUTO_SCROLL_THRESHOLD_PX;
                       // 仅在用户滚回底部时恢复跟随；不根据 scrollTop 差值在 onScroll 中误关跟随，
                       // 避免工具调用与内容增高引发的程序化滚动打断自动跟随。
                       if (isNearBottom) {
@@ -976,10 +968,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                       if (event.deltaY < 0) stopFollowingConversation();
                     }}
                   >
-                    <div
-                      ref={conversationContentRef}
-                      className="mx-auto flex w-full flex-col"
-                    >
+                    <div ref={conversationContentRef} className="mx-auto flex w-full flex-col">
                       <ThreadMessageList
                         ref={messageListRef}
                         forkableEvents={forkableEvents}
@@ -1010,9 +999,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                     onForkAtEvent={handleForkAtEvent}
                   />
                 ) : (
-                  <WorkspaceFilesView
-                    workspaceId={snapshot.session.workspaceId}
-                  />
+                  <WorkspaceFilesView workspaceId={snapshot.session.workspaceId} />
                 )}
               </motion.div>
             </AnimatePresence>
@@ -1042,16 +1029,26 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                 todoRevision={workingState.todoRevision}
                 todos={workingState.todos}
               />
+              {dispatchQueueQuery.data?.items.length ? (
+                <DispatchQueueList
+                  isSessionRunning={isSessionRunning}
+                  items={dispatchQueueQuery.data.items}
+                  pausedRestartCount={dispatchQueueQuery.data.pausedRestartCount}
+                  queuePaused={dispatchQueueQuery.data.queuePaused}
+                  variant="composer"
+                  onCancel={handleCancelDispatchQueueItem}
+                  onResumeAll={handleResumeAllDispatchQueue}
+                  onRunNow={handleRunDispatchQueueItemNow}
+                  onUpdate={handleUpdateDispatchQueueItem}
+                />
+              ) : null}
               <div className="relative z-10">
-                <div
-                  inert={
-                    pendingApproval !== undefined || pendingUserInput !== null
-                  }
-                >
+                <div inert={pendingApproval !== undefined || pendingUserInput !== null}>
                   <ChatComposer
                     className="w-full"
                     conversationId={snapshot.session.id}
                     events={events}
+                    hasPendingDispatchQueue={(dispatchQueueQuery.data?.items.length ?? 0) > 0}
                     modelId={snapshot.session.modelId}
                     providerId={snapshot.session.providerId}
                     queuedInputs={queuedInputsQuery.data ?? EMPTY_QUEUED_INPUTS}
@@ -1079,10 +1076,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                         request={pendingUserInput}
                         onCancel={() =>
                           pendingUserInput.executionId
-                            ? abortSubAgent(
-                                sessionId,
-                                pendingUserInput.executionId,
-                              )
+                            ? abortSubAgent(sessionId, pendingUserInput.executionId)
                             : abortMutation.mutateAsync(activeRunId)
                         }
                         onResolve={(submission) =>

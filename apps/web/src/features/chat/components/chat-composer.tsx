@@ -53,6 +53,10 @@ import { useQuery } from "@tanstack/react-query";
 import type { ChangeEvent, ClipboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  DispatchQueueSubmitAction,
+  type DispatchQueueSubmitAction as DispatchQueueSubmitActionValue,
+} from "../../board";
+import {
   createModelSelectionKey,
   ModelPicker,
   providerQueryOptions,
@@ -124,6 +128,7 @@ export interface ChatComposerProps {
   className?: string;
   conversationId?: string;
   events?: readonly HarnessEvent[];
+  hasPendingDispatchQueue?: boolean;
   initialPrompt?: string;
   initialSkillLabel?: string;
   initialSkillName?: string;
@@ -156,6 +161,7 @@ export interface ChatComposerModelSelection {
 
 export interface ChatComposerSubmitInput extends ChatComposerModelSelection, RunUserInput {
   busySubmitBehavior?: BusySubmitBehaviorValue;
+  queueAction?: DispatchQueueSubmitActionValue;
   workspaceId?: string;
 }
 
@@ -201,6 +207,7 @@ export const ChatComposer = memo(function ChatComposer({
   className,
   conversationId,
   events,
+  hasPendingDispatchQueue = false,
   initialPrompt = "",
   initialSkillLabel,
   initialSkillName,
@@ -439,7 +446,10 @@ export const ChatComposer = memo(function ChatComposer({
     });
   };
 
-  const handleSubmit = (useAlternateBusyBehavior = false) => {
+  const handleSubmit = (
+    useAlternateBehavior = false,
+    explicitQueueAction?: DispatchQueueSubmitActionValue,
+  ) => {
     const value = editorRef.current?.getValue() ?? "";
     const trimmed = value.trim();
     const hasAttachments = attachments.length > 0;
@@ -490,13 +500,21 @@ export const ChatComposer = memo(function ChatComposer({
           attachments: runAttachments,
           ...(isGenerating
             ? {
-                busySubmitBehavior: useAlternateBusyBehavior
+                busySubmitBehavior: useAlternateBehavior
                   ? settings?.busySubmitBehavior === BusySubmitBehavior.STEER
                     ? BusySubmitBehavior.QUEUE
                     : BusySubmitBehavior.STEER
                   : (settings?.busySubmitBehavior ?? BusySubmitBehavior.QUEUE),
               }
-            : {}),
+            : hasPendingDispatchQueue
+              ? {
+                  queueAction:
+                    explicitQueueAction ??
+                    (useAlternateBehavior
+                      ? DispatchQueueSubmitAction.APPEND
+                      : DispatchQueueSubmitAction.SEND_NOW),
+                }
+              : {}),
           modelId: selectedModel.id,
           mode: runMode,
           prompt: trimmed,
@@ -1324,6 +1342,37 @@ export const ChatComposer = memo(function ChatComposer({
               >
                 {busyActionLabel}
               </Button>
+            ) : !isGenerating && hasPendingDispatchQueue && hasDraftContent ? (
+              <>
+                <Tooltip delay={0}>
+                  <Button
+                    className="h-8 min-w-0 px-2.5"
+                    isDisabled={!canSend}
+                    size="sm"
+                    variant="tertiary"
+                    onPress={() => handleSubmit(false, DispatchQueueSubmitAction.APPEND)}
+                  >
+                    跟在后面
+                  </Button>
+                  <Tooltip.Content placement="top">
+                    追加到待执行队列末尾（Ctrl/Cmd+Enter）
+                  </Tooltip.Content>
+                </Tooltip>
+                <Tooltip delay={0}>
+                  <Button
+                    className="h-8 min-w-0 px-3"
+                    isDisabled={!canSend}
+                    size="sm"
+                    variant="primary"
+                    onPress={() => handleSubmit(false, DispatchQueueSubmitAction.SEND_NOW)}
+                  >
+                    直接发送
+                  </Button>
+                  <Tooltip.Content placement="top">
+                    立即执行，原队列将在本轮结束后继续（Enter）
+                  </Tooltip.Content>
+                </Tooltip>
+              </>
             ) : (
               <PromptInput.Send
                 aria-label={sendLabel}

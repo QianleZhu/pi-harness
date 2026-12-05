@@ -131,6 +131,17 @@ export class AgentManager {
     return runtime !== undefined && runtime.activeRunId !== null;
   }
 
+  public getActiveRunId(sessionId: SessionId): RunId | null {
+    return this.runtimes.get(sessionId)?.activeRunId ?? null;
+  }
+
+  public areAllExecutionsBlocked(
+    sessionId: SessionId,
+    blockedExecutionIds: ReadonlySet<string>,
+  ): boolean {
+    return this.runtimes.get(sessionId)?.areAllExecutionsBlocked(blockedExecutionIds) ?? false;
+  }
+
   public async startRun(input: StartSessionRunInput): Promise<void> {
     const memorySnapshot = this.memory.captureSnapshot(input.workspaceId, input.sessionId);
     const [workspaceContext, memoryContext] = await Promise.all([

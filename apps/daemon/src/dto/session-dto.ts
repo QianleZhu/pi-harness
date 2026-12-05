@@ -4,6 +4,7 @@ import { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
 import { RunMode, UserContextReferenceKind } from "@pi-harness/agent-runtime/user-input";
 import { ApprovalPolicy } from "@pi-harness/policy";
 import { type Static, Type } from "typebox";
+import { DispatchQueueSubmitAction } from "../schemas/board-task.js";
 
 const IdentifierSchema = Type.String({ maxLength: 256, minLength: 1 });
 const ThinkingLevelSchema = Type.Union([
@@ -202,6 +203,12 @@ export const StartRunDtoSchema = Type.Object({
   attachments: Type.Optional(Type.Array(RunInputAttachmentSchema, { maxItems: 8 })),
   mode: Type.Optional(Type.Union([Type.Literal(RunMode.DEFAULT), Type.Literal(RunMode.PLAN)])),
   prompt: Type.String({ maxLength: 1_000_000 }),
+  queueAction: Type.Optional(
+    Type.Union([
+      Type.Literal(DispatchQueueSubmitAction.SEND_NOW),
+      Type.Literal(DispatchQueueSubmitAction.APPEND),
+    ]),
+  ),
   references: Type.Optional(Type.Array(RunInputContextReferenceSchema, { maxItems: 32 })),
 });
 

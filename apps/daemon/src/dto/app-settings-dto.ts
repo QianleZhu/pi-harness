@@ -9,8 +9,8 @@ import { ApprovalPolicy, SandboxProfile } from "@pi-harness/policy";
 import { type Static, Type } from "typebox";
 import { FileOpenMode } from "../schemas/file-open.js";
 import {
-  MAX_TASK_CENTER_MAX_CONCURRENT_SESSIONS,
-  MIN_TASK_CENTER_MAX_CONCURRENT_SESSIONS,
+  MAX_TASK_CENTER_MAX_CONCURRENT_TASKS,
+  MIN_TASK_CENTER_MAX_CONCURRENT_TASKS,
 } from "../storage/database.js";
 
 export const ApprovalPolicyDtoSchema = Type.Union([
@@ -74,9 +74,9 @@ export const SandboxProfileDtoSchema = Type.Union([
   Type.Literal(SandboxProfile.WORKSPACE_WRITE),
 ]);
 
-export const TaskCenterMaxConcurrentSessionsDtoSchema = Type.Integer({
-  maximum: MAX_TASK_CENTER_MAX_CONCURRENT_SESSIONS,
-  minimum: MIN_TASK_CENTER_MAX_CONCURRENT_SESSIONS,
+export const TaskCenterMaxConcurrentTasksDtoSchema = Type.Integer({
+  maximum: MAX_TASK_CENTER_MAX_CONCURRENT_TASKS,
+  minimum: MIN_TASK_CENTER_MAX_CONCURRENT_TASKS,
 });
 
 export const UpdateAppSettingsDtoSchema = Type.Object(
@@ -84,7 +84,6 @@ export const UpdateAppSettingsDtoSchema = Type.Object(
     approvalPolicy: Type.Optional(ApprovalPolicyDtoSchema),
     busySubmitBehavior: Type.Optional(BusySubmitBehaviorDtoSchema),
     isSubAgentEnabled: Type.Optional(Type.Boolean()),
-    isTaskCenterHumanExtraSlotEnabled: Type.Optional(Type.Boolean()),
     defaultModel: Type.Optional(DefaultModelSettingDtoSchema),
     dreamingModel: Type.Optional(Type.Union([DreamingModelSettingDtoSchema, Type.Null()])),
     fileOpenMode: Type.Optional(FileOpenModeDtoSchema),
@@ -94,7 +93,7 @@ export const UpdateAppSettingsDtoSchema = Type.Object(
     sandboxDeniedDomains: Type.Optional(SandboxAllowedDomainsDtoSchema),
     sandboxProfile: Type.Optional(SandboxProfileDtoSchema),
     schedulerModel: Type.Optional(Type.Union([DefaultModelSettingDtoSchema, Type.Null()])),
-    taskCenterMaxConcurrentSessions: Type.Optional(TaskCenterMaxConcurrentSessionsDtoSchema),
+    taskCenterMaxConcurrentTasks: Type.Optional(TaskCenterMaxConcurrentTasksDtoSchema),
   },
   { minProperties: 1 },
 );

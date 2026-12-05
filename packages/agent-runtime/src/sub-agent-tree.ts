@@ -223,8 +223,53 @@ export class SubAgentTree {
   private readonly rootChildren = new Set<string>();
   private readonly pendingSpawns = new Map<string, Promise<{ executionId: string }>>();
   private readonly reservations = new Map<string, number>();
+  private readonly waitingParents = new Map<string, number>();
 
   public constructor(private readonly options: SubAgentTreeOptions) {}
+
+  private hasRunningDirectChild(parentExecutionId: string | null): boolean {
+    const childIds =
+      parentExecutionId === null
+        ? this.rootChildren
+        : this.executions.get(parentExecutionId)?.children;
+    if (!childIds) return false;
+    for (const childId of childIds) {
+      if (this.executions.get(childId)?.status === SubAgentStatus.RUNNING) return true;
+    }
+    return false;
+  }
+
+  private async trackParentWait<T>(
+    parentExecutionId: string | null,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const key = parentExecutionId ?? "root";
+    this.waitingParents.set(key, (this.waitingParents.get(key) ?? 0) + 1);
+    try {
+      return await operation();
+    } finally {
+      const next = (this.waitingParents.get(key) ?? 1) - 1;
+      if (next <= 0) this.waitingParents.delete(key);
+      else this.waitingParents.set(key, next);
+    }
+  }
+
+  /** 判断根执行与所有运行中子 Agent 是否均已阻塞在人工交互或等待子 Agent 完成上。 */
+  public areAllExecutionsBlocked(blockedExecutionIds: ReadonlySet<string>): boolean {
+    const isBlocked = (executionId: string): boolean => {
+      if (blockedExecutionIds.has(executionId)) return true;
+      return (
+        (this.waitingParents.get(executionId) ?? 0) > 0 &&
+        this.hasRunningDirectChild(executionId === "root" ? null : executionId)
+      );
+    };
+    if (!isBlocked("root")) return false;
+    for (const execution of this.executions.values()) {
+      if (execution.status !== SubAgentStatus.RUNNING) continue;
+      if (!isBlocked(execution.executionId)) return false;
+    }
+    return true;
+  }
 
   private directChildren(parentExecutionId: string | null): Set<string> {
     if (parentExecutionId === null) return this.rootChildren;
@@ -761,9 +806,9 @@ export class SubAgentTree {
           ? { errorCode: "SUBAGENT_ABORTED" }
           : { resultSummary: finalText(execution.agent.state.messages) }),
       };
-      await this.options.emit({ type, data: terminal });
       execution.status = isAborted ? SubAgentStatus.ABORTED : SubAgentStatus.COMPLETED;
       execution.terminal = terminal;
+      await this.options.emit({ type, data: terminal });
     } catch (error: unknown) {
       const isAborted = execution.abortRequested;
       const terminal: SubAgentTerminalData = {
@@ -780,12 +825,12 @@ export class SubAgentTree {
             ? "SUBAGENT_TIMEOUT"
             : failureCode(error),
       };
+      execution.status = isAborted ? SubAgentStatus.ABORTED : SubAgentStatus.FAILED;
+      execution.terminal = terminal;
       await this.options.emit({
         type: isAborted ? HarnessEventType.SUBAGENT_ABORTED : HarnessEventType.SUBAGENT_FAILED,
         data: terminal,
       });
-      execution.status = isAborted ? SubAgentStatus.ABORTED : SubAgentStatus.FAILED;
-      execution.terminal = terminal;
     } finally {
       clearTimeout(execution.timer);
       execution.unsubscribe();
@@ -804,9 +849,13 @@ export class SubAgentTree {
   ) {
     const children = input.executionIds.map((id) => this.requireDirectChild(parentExecutionId, id));
     if (input.returnOn === "all") {
-      await abortable(Promise.all(children.map((child) => child.completion)), signal);
+      await this.trackParentWait(parentExecutionId, () =>
+        abortable(Promise.all(children.map((child) => child.completion)), signal),
+      );
     } else if (!children.some((child) => child.status !== SubAgentStatus.RUNNING)) {
-      await abortable(Promise.race(children.map((child) => child.completion)), signal);
+      await this.trackParentWait(parentExecutionId, () =>
+        abortable(Promise.race(children.map((child) => child.completion)), signal),
+      );
     }
     const ended = children.filter((child) => child.status !== SubAgentStatus.RUNNING);
     for (const child of ended) child.delivered = true;
@@ -890,7 +939,11 @@ export class SubAgentTree {
         (child): child is Execution =>
           child !== undefined && child.status === SubAgentStatus.RUNNING,
       );
-      await abortable(Promise.all(active.map((child) => child.completion)), signal);
+      if (active.length > 0) {
+        await this.trackParentWait(parentExecutionId, () =>
+          abortable(Promise.all(active.map((child) => child.completion)), signal),
+        );
+      }
       signal?.throwIfAborted();
       if (parentExecutionId !== null && this.executions.get(parentExecutionId)?.abortRequested)
         return;

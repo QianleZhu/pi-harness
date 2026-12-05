@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { UserInputSubmission } from "@pi-harness/agent-runtime";
 import {
@@ -32,7 +40,10 @@ import {
   type ThinkingLevel,
   ThinkingLevel as ThinkingLevels,
 } from "@pi-harness/agent-runtime/thinking-level";
-import { type ApprovalPolicyValue, resolveWorkspacePath } from "@pi-harness/policy";
+import {
+  type ApprovalPolicyValue,
+  resolveWorkspacePath,
+} from "@pi-harness/policy";
 import {
   type Api,
   clampThinkingLevel,
@@ -52,8 +63,14 @@ import type {
   WorkspaceRepository,
 } from "../storage/database.js";
 import type { SqliteDreamingRepository } from "../storage/dreaming-repository.js";
-import type { SessionEventSnapshot, SessionEventStore } from "../storage/session-event-store.js";
-import { readRunFileChanges, summarizeRunFileChanges } from "../utils/run-file-changes.js";
+import type {
+  SessionEventSnapshot,
+  SessionEventStore,
+} from "../storage/session-event-store.js";
+import {
+  readRunFileChanges,
+  summarizeRunFileChanges,
+} from "../utils/run-file-changes.js";
 import { projectSessionConversationEvents } from "../utils/session-conversation.js";
 import {
   createSessionSearchDocument,
@@ -78,7 +95,7 @@ import type {
 import type { ProviderService } from "./provider-service.js";
 import type { SessionEventService } from "./session-event-service.js";
 
-const SessionErrorCode = {
+export const SessionErrorCode = {
   APPROVAL_INVALID: "APPROVAL_INVALID",
   BUSY: "SESSION_BUSY",
   CHECKPOINT_NOT_FOUND: "CONTEXT_CHECKPOINT_NOT_FOUND",
@@ -103,7 +120,8 @@ const MAX_SESSION_TITLE_LENGTH = 200;
 const MAX_REVERT_FILE_BYTES = 1024 * 1024;
 const SESSION_TITLE_TIMEOUT_MS = 30_000;
 
-export type SessionErrorCode = (typeof SessionErrorCode)[keyof typeof SessionErrorCode];
+export type SessionErrorCode =
+  (typeof SessionErrorCode)[keyof typeof SessionErrorCode];
 
 export class SessionServiceError extends Error {
   public constructor(
@@ -138,7 +156,10 @@ export interface ForkSessionResult {
   session: SessionRecord & { isRunning: boolean };
 }
 
-type ProvisionalMemoryCopier = Pick<SqliteDreamingRepository, "copySessionProvisionalMemories">;
+type ProvisionalMemoryCopier = Pick<
+  SqliteDreamingRepository,
+  "copySessionProvisionalMemories"
+>;
 
 export interface RunAccepted {
   runId: RunId;
@@ -182,7 +203,10 @@ function normalizeRunUserInput(input: RunUserInput): RunUserInput {
     normalized.attachments.length === 0 &&
     normalized.references.length === 0
   ) {
-    throw new SessionServiceError(SessionErrorCode.EMPTY_PROMPT, "消息内容不能为空");
+    throw new SessionServiceError(
+      SessionErrorCode.EMPTY_PROMPT,
+      "消息内容不能为空",
+    );
   }
   return normalized;
 }
@@ -202,7 +226,9 @@ interface WorkspaceFileState {
   mode?: number;
 }
 
-async function readWorkspaceFileState(path: string): Promise<WorkspaceFileState> {
+async function readWorkspaceFileState(
+  path: string,
+): Promise<WorkspaceFileState> {
   try {
     const metadata = await stat(path);
     if (!metadata.isFile() || metadata.size > MAX_REVERT_FILE_BYTES) {
@@ -237,7 +263,10 @@ async function readWorkspaceFileState(path: string): Promise<WorkspaceFileState>
   }
 }
 
-async function restoreWorkspaceFile(path: string, state: WorkspaceFileState): Promise<void> {
+async function restoreWorkspaceFile(
+  path: string,
+  state: WorkspaceFileState,
+): Promise<void> {
   if (state.content === null) {
     await rm(path, { force: true });
     return;
@@ -258,6 +287,8 @@ export class SessionService {
   private readonly activeSessionIds = new Set<SessionId>();
   private readonly activeProviderBySession = new Map<SessionId, string>();
   private readonly backgroundTasks = new Set<Promise<void>>();
+  private onRunSettled: ((sessionId: SessionId, runId: RunId) => void) | null =
+    null;
   private readonly indexedSearchRevisions = new Map<SessionId, number>();
   private readonly searchIndexUpdates = new Map<
     SessionId,
@@ -284,12 +315,24 @@ export class SessionService {
     private readonly provisionalMemories?: ProvisionalMemoryCopier,
   ) {}
 
+  public setRunSettledObserver(
+    observer: (sessionId: SessionId, runId: RunId) => void,
+  ): void {
+    this.onRunSettled = observer;
+  }
+
   public async create(input: CreateSessionInput): Promise<SessionRecord> {
     const workspace = this.workspaces.find(input.workspaceId);
     if (!workspace || workspace.removedAt !== null) {
-      throw new SessionServiceError(SessionErrorCode.WORKSPACE_INVALID, "Workspace 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.WORKSPACE_INVALID,
+        "Workspace 不存在",
+      );
     }
-    const { model } = await this.providers.resolveRunModel(input.providerId, input.modelId);
+    const { model } = await this.providers.resolveRunModel(
+      input.providerId,
+      input.modelId,
+    );
     const createdAt = Date.now();
     return this.sessions.create({
       approvalPolicy: input.approvalPolicy ?? null,
@@ -297,7 +340,10 @@ export class SessionService {
       id: randomUUID(),
       modelId: input.modelId,
       providerId: input.providerId,
-      thinkingLevel: clampThinkingLevel(model, input.thinkingLevel ?? DEFAULT_THINKING_LEVEL),
+      thinkingLevel: clampThinkingLevel(
+        model,
+        input.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
+      ),
       title: normalizeTitle(input.title),
       workspaceId: input.workspaceId,
     });
@@ -310,7 +356,10 @@ export class SessionService {
     const sourceSession = this.getRequiredSession(sessionId);
     const workspace = this.workspaces.find(sourceSession.workspaceId);
     if (!workspace || workspace.removedAt !== null) {
-      throw new SessionServiceError(SessionErrorCode.WORKSPACE_INVALID, "Workspace 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.WORKSPACE_INVALID,
+        "Workspace 不存在",
+      );
     }
 
     const providerId = input.providerId ?? sourceSession.providerId;
@@ -325,7 +374,10 @@ export class SessionService {
     if (input.title !== undefined) {
       const trimmed = input.title.trim();
       if (!trimmed) {
-        throw new SessionServiceError(SessionErrorCode.EMPTY_TITLE, "Session 标题不能为空");
+        throw new SessionServiceError(
+          SessionErrorCode.EMPTY_TITLE,
+          "Session 标题不能为空",
+        );
       }
       title = trimmed.slice(0, MAX_SESSION_TITLE_LENGTH);
     } else {
@@ -333,7 +385,8 @@ export class SessionService {
       if (EXISTING_FORK_TITLE_PREFIX_PATTERN.test(baseTitle)) {
         title = baseTitle.slice(0, MAX_SESSION_TITLE_LENGTH);
       } else {
-        const maxBaseLength = MAX_SESSION_TITLE_LENGTH - FORK_TITLE_PREFIX.length;
+        const maxBaseLength =
+          MAX_SESSION_TITLE_LENGTH - FORK_TITLE_PREFIX.length;
         title = `${FORK_TITLE_PREFIX}${baseTitle.slice(0, maxBaseLength)}`;
       }
     }
@@ -347,11 +400,16 @@ export class SessionService {
           ? {}
           : { includeTargetEvent: input.includeTargetEvent }),
         newSessionId,
-        ...(input.upToEventSeq === undefined ? {} : { upToEventSeq: input.upToEventSeq }),
+        ...(input.upToEventSeq === undefined
+          ? {}
+          : { upToEventSeq: input.upToEventSeq }),
       });
     } catch (error: unknown) {
       if (error instanceof SessionForkError) {
-        throw new SessionServiceError(SessionErrorCode.FORK_TARGET_INVALID, error.message);
+        throw new SessionServiceError(
+          SessionErrorCode.FORK_TARGET_INVALID,
+          error.message,
+        );
       }
       throw error;
     }
@@ -409,22 +467,39 @@ export class SessionService {
     };
   }
 
-  public list(archived = false): readonly (SessionRecord & { isRunning: boolean })[] {
+  public list(
+    archived = false,
+  ): readonly (SessionRecord & { isRunning: boolean })[] {
     return this.sessions.list(archived).map((session) => ({
       ...session,
-      isRunning: this.activeSessionIds.has(session.id) || this.agents.isSessionActive(session.id),
+      isRunning:
+        this.activeSessionIds.has(session.id) ||
+        this.agents.isSessionActive(session.id),
     }));
   }
 
   // 检查会话是否正在执行 Run 或其他需要独占的操作。
   public isSessionActive(sessionId: SessionId): boolean {
-    return this.activeSessionIds.has(sessionId) || this.agents.isSessionActive(sessionId);
+    return (
+      this.activeSessionIds.has(sessionId) ||
+      this.agents.isSessionActive(sessionId)
+    );
   }
 
-  public async getUsageStatistics(signal: AbortSignal): Promise<readonly UsageStatistic[]> {
+  public async getUsageStatistics(
+    signal: AbortSignal,
+  ): Promise<readonly UsageStatistic[]> {
     const today = new Date();
-    const since = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 364).getTime();
-    const until = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1).getTime();
+    const since = new Date(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate() - 364,
+    ).getTime();
+    const until = new Date(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate() + 1,
+    ).getTime();
     const totals = new Map<string, UsageStatistic>();
     const sessionIds = this.sessions.listIds();
     for (let index = 0; index < sessionIds.length; index += 4) {
@@ -433,9 +508,12 @@ export class SessionService {
           signal.throwIfAborted();
           const size = await this.eventStore.getSize(sessionId);
           const cached = this.usageBySession.get(sessionId);
-          if (cached?.since === since && cached.size === size) return cached.rows;
+          if (cached?.since === since && cached.size === size)
+            return cached.rows;
           const events =
-            size > 0 ? await this.eventStore.loadUsageEvents(sessionId, since, signal) : [];
+            size > 0
+              ? await this.eventStore.loadUsageEvents(sessionId, since, signal)
+              : [];
           const sessionTotals = new Map<string, UsageStatistic>();
           summarizeUsageStatistics(events, since, until, sessionTotals);
           const rows = [...sessionTotals.values()];
@@ -473,11 +551,16 @@ export class SessionService {
   public async initializeSearchIndex(): Promise<void> {
     const sessions = this.sessions.list(false);
     const storedDocuments = new Map(
-      this.sessions.listSearchDocuments().map((document) => [document.sessionId, document]),
+      this.sessions
+        .listSearchDocuments()
+        .map((document) => [document.sessionId, document]),
     );
     await Promise.all(
       sessions.map((session) =>
-        this.ensureSessionSearchIndex(session.id, storedDocuments.get(session.id)),
+        this.ensureSessionSearchIndex(
+          session.id,
+          storedDocuments.get(session.id),
+        ),
       ),
     );
   }
@@ -486,11 +569,16 @@ export class SessionService {
     const normalizedQuery = normalizeSessionSearchQuery(query);
     const sessions = this.sessions.list(false);
     const storedDocuments = new Map(
-      this.sessions.listSearchDocuments().map((document) => [document.sessionId, document]),
+      this.sessions
+        .listSearchDocuments()
+        .map((document) => [document.sessionId, document]),
     );
     await Promise.all(
       sessions.map((session) =>
-        this.ensureSessionSearchIndex(session.id, storedDocuments.get(session.id)),
+        this.ensureSessionSearchIndex(
+          session.id,
+          storedDocuments.get(session.id),
+        ),
       ),
     );
     const descriptions = new Map(
@@ -500,19 +588,25 @@ export class SessionService {
     );
     const matches = new Map(
       normalizedQuery
-        ? this.sessions.searchMessages(normalizedQuery).map((match) => [match.sessionId, match])
+        ? this.sessions
+            .searchMessages(normalizedQuery)
+            .map((match) => [match.sessionId, match])
         : [],
     );
 
     return sessions.flatMap((session): SessionSearchResult[] => {
       const description = descriptions.get(session.id) ?? "";
       const match = matches.get(session.id);
-      const hasTitleMatch = session.title.toLocaleLowerCase().includes(normalizedQuery);
+      const hasTitleMatch = session.title
+        .toLocaleLowerCase()
+        .includes(normalizedQuery);
       if (normalizedQuery && !hasTitleMatch && !match) return [];
       return [
         {
           description,
-          excerpt: match ? createSessionSearchExcerpt(match.text, normalizedQuery) : description,
+          excerpt: match
+            ? createSessionSearchExcerpt(match.text, normalizedQuery)
+            : description,
           messageEventId: match?.eventId ?? null,
           session,
         },
@@ -529,7 +623,11 @@ export class SessionService {
     const pending = this.searchIndexUpdates.get(sessionId);
     if (pending?.revision === revision) return pending.promise;
     const entry = {
-      promise: this.updateSessionSearchIndex(sessionId, storedDocument, revision),
+      promise: this.updateSessionSearchIndex(
+        sessionId,
+        storedDocument,
+        revision,
+      ),
       revision,
     };
     this.searchIndexUpdates.set(sessionId, entry);
@@ -552,7 +650,9 @@ export class SessionService {
       const snapshot = await this.eventStore.load(sessionId);
       const document = createSessionSearchDocument(snapshot.messages);
       const indexedSourceSize = await this.eventStore.getSize(sessionId);
-      const messageEventIds = selectActiveSessionEvents(snapshot.events).flatMap((event) =>
+      const messageEventIds = selectActiveSessionEvents(
+        snapshot.events,
+      ).flatMap((event) =>
         event.type === HarnessEventType.MESSAGE_COMPLETED ? [event.id] : [],
       );
       this.sessions.replaceSearchDocument(
@@ -584,28 +684,50 @@ export class SessionService {
     };
   }
 
-  public async getEvent(sessionId: SessionId, eventSeq: number): Promise<HarnessEvent> {
+  public async getEvent(
+    sessionId: SessionId,
+    eventSeq: number,
+  ): Promise<HarnessEvent> {
     const snapshot = await this.getSnapshot(sessionId);
     const event = snapshot.events.find((event) => event.seq === eventSeq);
-    if (!event) throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "会话事件不存在");
+    if (!event)
+      throw new SessionServiceError(
+        SessionErrorCode.NOT_FOUND,
+        "会话事件不存在",
+      );
     return event;
   }
 
-  public async getRunFileChanges(sessionId: SessionId, runId: RunId, includeContent: boolean) {
+  public async getRunFileChanges(
+    sessionId: SessionId,
+    runId: RunId,
+    includeContent: boolean,
+  ) {
     const snapshot = await this.getSnapshot(sessionId);
     const events = selectActiveSessionEvents(snapshot.events);
     if (!events.some((event) => event.runId === runId)) {
-      throw new SessionServiceError(SessionErrorCode.RUN_NOT_FOUND, "Run 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.RUN_NOT_FOUND,
+        "Run 不存在",
+      );
     }
     return summarizeRunFileChanges(events, runId, includeContent);
   }
 
-  public async getConversationSnapshot(sessionId: SessionId): Promise<SessionSnapshot> {
+  public async getConversationSnapshot(
+    sessionId: SessionId,
+  ): Promise<SessionSnapshot> {
     const snapshot = await this.getSnapshot(sessionId);
-    return { ...snapshot, events: projectSessionConversationEvents(snapshot.events) };
+    return {
+      ...snapshot,
+      events: projectSessionConversationEvents(snapshot.events),
+    };
   }
 
-  public async stopCommandProcess(sessionId: SessionId, processId: string): Promise<void> {
+  public async stopCommandProcess(
+    sessionId: SessionId,
+    processId: string,
+  ): Promise<void> {
     this.getRequiredSession(sessionId);
     if (!(await this.agents.stopCommandProcess(sessionId, processId))) {
       throw new SessionServiceError(
@@ -630,35 +752,58 @@ export class SessionService {
         event.data.executionId === executionId,
     );
     if (started === undefined)
-      throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "子 Agent 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.NOT_FOUND,
+        "子 Agent 不存在",
+      );
     const matching = active.filter(
       (event) =>
-        event.seq > afterSeq && isPlainObject(event.data) && event.data.executionId === executionId,
+        event.seq > afterSeq &&
+        isPlainObject(event.data) &&
+        event.data.executionId === executionId,
     );
-    return { events: matching.slice(0, limit), hasMore: matching.length > limit };
+    return {
+      events: matching.slice(0, limit),
+      hasMore: matching.length > limit,
+    };
   }
 
-  public async abortSubAgent(sessionId: SessionId, executionId: string): Promise<void> {
+  public async abortSubAgent(
+    sessionId: SessionId,
+    executionId: string,
+  ): Promise<void> {
     this.getRequiredSession(sessionId);
     if (!(await this.agents.abortSubAgent(sessionId, executionId))) {
-      throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "活动子 Agent 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.NOT_FOUND,
+        "活动子 Agent 不存在",
+      );
     }
   }
 
-  public async restoreContextCheckpoint(sessionId: SessionId, eventSeq: number): Promise<void> {
+  public async restoreContextCheckpoint(
+    sessionId: SessionId,
+    eventSeq: number,
+  ): Promise<void> {
     this.assertSessionIdle(sessionId);
     const session = this.getRequiredSession(sessionId);
     this.activeSessionIds.add(sessionId);
     try {
       const snapshot = await this.eventStore.load(sessionId);
-      if (!snapshot.contextCheckpointHistory.some((record) => record.eventSeq === eventSeq)) {
+      if (
+        !snapshot.contextCheckpointHistory.some(
+          (record) => record.eventSeq === eventSeq,
+        )
+      ) {
         throw new SessionServiceError(
           SessionErrorCode.CHECKPOINT_NOT_FOUND,
           "Context checkpoint 不存在",
         );
       }
       await this.sessionEvents.handle({
-        data: { sourceEventSeq: eventSeq } satisfies ContextCheckpointRestoredData,
+        data: {
+          sourceEventSeq: eventSeq,
+        } satisfies ContextCheckpointRestoredData,
         id: randomUUID(),
         seq: Math.max(session.lastSeq, snapshot.lastPersistedSeq) + 1,
         sessionId,
@@ -681,11 +826,23 @@ export class SessionService {
   ): Promise<SessionRecord> {
     const session = this.getRequiredSession(sessionId);
     const { model } = await this.providers.resolveRunModel(providerId, modelId);
-    const resolvedThinkingLevel = clampThinkingLevel(model, thinkingLevel ?? session.thinkingLevel);
+    const resolvedThinkingLevel = clampThinkingLevel(
+      model,
+      thinkingLevel ?? session.thinkingLevel,
+    );
     if (
-      !this.sessions.updateModel(sessionId, providerId, modelId, resolvedThinkingLevel, Date.now())
+      !this.sessions.updateModel(
+        sessionId,
+        providerId,
+        modelId,
+        resolvedThinkingLevel,
+        Date.now(),
+      )
     ) {
-      throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "Session 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.NOT_FOUND,
+        "Session 不存在",
+      );
     }
     return this.getRequiredSession(sessionId);
   }
@@ -696,15 +853,27 @@ export class SessionService {
   ): Promise<SessionRecord> {
     const current = this.getRequiredSession(sessionId);
     if (current.approvalPolicy !== approvalPolicy) {
-      if (!this.sessions.updateApprovalPolicy(sessionId, approvalPolicy, Date.now())) {
-        throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "Session 不存在");
+      if (
+        !this.sessions.updateApprovalPolicy(
+          sessionId,
+          approvalPolicy,
+          Date.now(),
+        )
+      ) {
+        throw new SessionServiceError(
+          SessionErrorCode.NOT_FOUND,
+          "Session 不存在",
+        );
       }
     }
     await this.boardTasks.syncSessionApprovalPolicy(sessionId, approvalPolicy);
     return this.getRequiredSession(sessionId);
   }
 
-  public update(sessionId: SessionId, input: UpdateSessionInput): SessionRecord {
+  public update(
+    sessionId: SessionId,
+    input: UpdateSessionInput,
+  ): SessionRecord {
     this.assertSessionIdle(sessionId);
     this.getRequiredSession(sessionId);
     const updatedAt = Date.now();
@@ -712,24 +881,40 @@ export class SessionService {
     if (input.title !== undefined) {
       const title = input.title.trim();
       if (!title) {
-        throw new SessionServiceError(SessionErrorCode.EMPTY_TITLE, "Session 标题不能为空");
+        throw new SessionServiceError(
+          SessionErrorCode.EMPTY_TITLE,
+          "Session 标题不能为空",
+        );
       }
       if (!this.sessions.updateTitle(sessionId, title, updatedAt)) {
-        throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "Session 不存在");
+        throw new SessionServiceError(
+          SessionErrorCode.NOT_FOUND,
+          "Session 不存在",
+        );
       }
     }
 
     if (
       input.archived !== undefined &&
-      !this.sessions.setArchived(sessionId, input.archived ? updatedAt : null, updatedAt)
+      !this.sessions.setArchived(
+        sessionId,
+        input.archived ? updatedAt : null,
+        updatedAt,
+      )
     ) {
-      throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "Session 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.NOT_FOUND,
+        "Session 不存在",
+      );
     }
 
     return this.getRequiredSession(sessionId);
   }
 
-  public async startRun(sessionId: SessionId, input: RunUserInput): Promise<RunAccepted> {
+  public async startRun(
+    sessionId: SessionId,
+    input: RunUserInput,
+  ): Promise<RunAccepted> {
     // 1. Session 是否空闲
     this.assertSessionIdle(sessionId);
     const userInput = normalizeRunUserInput(input);
@@ -759,7 +944,10 @@ export class SessionService {
     this.assertSessionIdle(sessionId);
     const normalizedPrompt = prompt.trim();
     if (!normalizedPrompt) {
-      throw new SessionServiceError(SessionErrorCode.EMPTY_PROMPT, "消息内容不能为空");
+      throw new SessionServiceError(
+        SessionErrorCode.EMPTY_PROMPT,
+        "消息内容不能为空",
+      );
     }
 
     this.activeSessionIds.add(sessionId);
@@ -769,7 +957,8 @@ export class SessionService {
       this.reconcileIndex(session, snapshot);
       const source = selectActiveSessionEvents(snapshot.events).findLast(
         (event) =>
-          event.type === HarnessEventType.MESSAGE_COMPLETED && isHarnessUserMessage(event.data),
+          event.type === HarnessEventType.MESSAGE_COMPLETED &&
+          isHarnessUserMessage(event.data),
       );
       if (source?.id !== sourceEventId || !isHarnessUserMessage(source.data)) {
         throw new SessionServiceError(
@@ -803,7 +992,10 @@ export class SessionService {
           todos: branchedSnapshot.todos,
         })
       ) {
-        throw new SessionServiceError(SessionErrorCode.BUSY, "Session 正在运行");
+        throw new SessionServiceError(
+          SessionErrorCode.BUSY,
+          "Session 正在运行",
+        );
       }
       const userInput = {
         attachments: [],
@@ -828,7 +1020,10 @@ export class SessionService {
   public abortRun(sessionId: SessionId, runId: RunId): void {
     this.getRequiredSession(sessionId);
     if (!this.agents.abort(sessionId, runId)) {
-      throw new SessionServiceError(SessionErrorCode.RUN_NOT_FOUND, "活动 Run 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.RUN_NOT_FOUND,
+        "活动 Run 不存在",
+      );
     }
   }
 
@@ -851,12 +1046,19 @@ export class SessionService {
       );
     }
     if (queued === null) {
-      throw new SessionServiceError(SessionErrorCode.RUN_NOT_FOUND, "活动 Run 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.RUN_NOT_FOUND,
+        "活动 Run 不存在",
+      );
     }
     return queued;
   }
 
-  public async steerRun(sessionId: SessionId, runId: RunId, input: RunUserInput): Promise<void> {
+  public async steerRun(
+    sessionId: SessionId,
+    runId: RunId,
+    input: RunUserInput,
+  ): Promise<void> {
     this.getRequiredSession(sessionId);
     const userInput = normalizeRunUserInput(input);
     let wasQueued: boolean;
@@ -871,11 +1073,17 @@ export class SessionService {
       );
     }
     if (!wasQueued) {
-      throw new SessionServiceError(SessionErrorCode.RUN_NOT_FOUND, "活动 Run 不存在");
+      throw new SessionServiceError(
+        SessionErrorCode.RUN_NOT_FOUND,
+        "活动 Run 不存在",
+      );
     }
   }
 
-  public listQueuedFollowUps(sessionId: SessionId, runId: RunId): readonly QueuedRunInput[] {
+  public listQueuedFollowUps(
+    sessionId: SessionId,
+    runId: RunId,
+  ): readonly QueuedRunInput[] {
     this.getRequiredSession(sessionId);
     return this.agents.listQueuedFollowUps(sessionId, runId);
   }
@@ -889,11 +1097,19 @@ export class SessionService {
     this.getRequiredSession(sessionId);
     const normalizedPrompt = prompt.trim();
     if (!normalizedPrompt) {
-      throw new SessionServiceError(SessionErrorCode.EMPTY_PROMPT, "消息内容不能为空");
+      throw new SessionServiceError(
+        SessionErrorCode.EMPTY_PROMPT,
+        "消息内容不能为空",
+      );
     }
     let queued: QueuedRunInput | null;
     try {
-      queued = await this.agents.updateFollowUp(sessionId, runId, queuedInputId, normalizedPrompt);
+      queued = await this.agents.updateFollowUp(
+        sessionId,
+        runId,
+        queuedInputId,
+        normalizedPrompt,
+      );
     } catch (error: unknown) {
       throw new SessionServiceError(
         SessionErrorCode.USER_CONTEXT_INVALID,
@@ -939,11 +1155,17 @@ export class SessionService {
     }
   }
 
-  public async revertRunChanges(sessionId: SessionId, runId: RunId): Promise<void> {
+  public async revertRunChanges(
+    sessionId: SessionId,
+    runId: RunId,
+  ): Promise<void> {
     await this.applyRunChanges(sessionId, runId, false);
   }
 
-  public async reapplyRunChanges(sessionId: SessionId, runId: RunId): Promise<void> {
+  public async reapplyRunChanges(
+    sessionId: SessionId,
+    runId: RunId,
+  ): Promise<void> {
     await this.applyRunChanges(sessionId, runId, true);
   }
 
@@ -963,7 +1185,10 @@ export class SessionService {
       const snapshot = await this.eventStore.load(sessionId);
       this.reconcileIndex(session, snapshot);
       if (!snapshot.events.some((event) => event.runId === runId)) {
-        throw new SessionServiceError(SessionErrorCode.RUN_NOT_FOUND, "Run 不存在");
+        throw new SessionServiceError(
+          SessionErrorCode.RUN_NOT_FOUND,
+          "Run 不存在",
+        );
       }
 
       const changes = readRunFileChanges(snapshot.events, runId);
@@ -986,7 +1211,8 @@ export class SessionService {
         const current = await readWorkspaceFileState(path);
         const matchesExpectedState = shouldReapply
           ? current.content === change.before
-          : current.content === change.after || (current.content === null && change.after === "");
+          : current.content === change.after ||
+            (current.content === null && change.after === "");
         if (!matchesExpectedState) {
           throw new SessionServiceError(
             SessionErrorCode.RUN_CHANGES_CONFLICT,
@@ -1067,7 +1293,10 @@ export class SessionService {
     }
   }
 
-  public getPendingApproval(sessionId: SessionId, runId: RunId): PendingToolApproval | null {
+  public getPendingApproval(
+    sessionId: SessionId,
+    runId: RunId,
+  ): PendingToolApproval | null {
     this.getRequiredSession(sessionId);
     return this.interactions.getCurrentApproval(sessionId, runId);
   }
@@ -1079,23 +1308,38 @@ export class SessionService {
     decision: ApprovalResponseDecision,
   ): void {
     this.getRequiredSession(sessionId);
-    this.interactions.resolveApproval(sessionId, runId, approvalId, decision, (request) => {
-      if (decision === ApprovalDecision.APPROVED_SESSION && request.allowSession === false) {
-        throw new SessionServiceError(SessionErrorCode.APPROVAL_INVALID, "当前操作只能允许一次");
-      }
-      if (decision !== ApprovalDecision.APPROVED_SIMILAR) return;
-      if (request.commandPrefix === undefined) {
-        if (request.allowSimilar === true) return;
-        throw new SessionServiceError(
-          SessionErrorCode.APPROVAL_INVALID,
-          "当前操作不能保存为持久授权",
-        );
-      }
-      this.allowedCommandPrefixes.add(request.commandPrefix);
-    });
+    this.interactions.resolveApproval(
+      sessionId,
+      runId,
+      approvalId,
+      decision,
+      (request) => {
+        if (
+          decision === ApprovalDecision.APPROVED_SESSION &&
+          request.allowSession === false
+        ) {
+          throw new SessionServiceError(
+            SessionErrorCode.APPROVAL_INVALID,
+            "当前操作只能允许一次",
+          );
+        }
+        if (decision !== ApprovalDecision.APPROVED_SIMILAR) return;
+        if (request.commandPrefix === undefined) {
+          if (request.allowSimilar === true) return;
+          throw new SessionServiceError(
+            SessionErrorCode.APPROVAL_INVALID,
+            "当前操作不能保存为持久授权",
+          );
+        }
+        this.allowedCommandPrefixes.add(request.commandPrefix);
+      },
+    );
   }
 
-  public getPendingInput(sessionId: SessionId, runId: RunId): PendingUserInput | null {
+  public getPendingInput(
+    sessionId: SessionId,
+    runId: RunId,
+  ): PendingUserInput | null {
     this.getRequiredSession(sessionId);
     return this.interactions.getCurrentInput(sessionId, runId);
   }
@@ -1119,20 +1363,37 @@ export class SessionService {
   }
 
   private assertSessionIdle(sessionId: SessionId): void {
-    if (this.activeSessionIds.has(sessionId) || this.agents.isSessionActive(sessionId)) {
-      throw new SessionServiceError(SessionErrorCode.BUSY, "Session 已有活动 Run");
+    if (
+      this.activeSessionIds.has(sessionId) ||
+      this.agents.isSessionActive(sessionId)
+    ) {
+      throw new SessionServiceError(
+        SessionErrorCode.BUSY,
+        "Session 已有活动 Run",
+      );
     }
   }
 
   private getRequiredSession(sessionId: SessionId): SessionRecord {
     const session = this.sessions.find(sessionId);
-    if (!session) throw new SessionServiceError(SessionErrorCode.NOT_FOUND, "Session 不存在");
+    if (!session)
+      throw new SessionServiceError(
+        SessionErrorCode.NOT_FOUND,
+        "Session 不存在",
+      );
     return session;
   }
 
-  private reconcileIndex(session: SessionRecord, snapshot: SessionEventSnapshot): void {
+  private reconcileIndex(
+    session: SessionRecord,
+    snapshot: SessionEventSnapshot,
+  ): void {
     if (snapshot.lastPersistedSeq > session.lastSeq) {
-      this.sessions.updateIndex(session.id, snapshot.lastPersistedSeq, Date.now());
+      this.sessions.updateIndex(
+        session.id,
+        snapshot.lastPersistedSeq,
+        Date.now(),
+      );
     }
   }
 
@@ -1148,7 +1409,10 @@ export class SessionService {
       : clampThinkingLevel(model, ThinkingLevels.MINIMAL);
     try {
       // Each request fits the model context; the full first message is still covered.
-      const chunkSize = Math.max(256, Math.floor(model.contextWindow / 4) - 512);
+      const chunkSize = Math.max(
+        256,
+        Math.floor(model.contextWindow / 4) - 512,
+      );
       let title = "";
       for (let offset = 0; offset < source.length; offset += chunkSize) {
         const stream = await streamFn(
@@ -1156,7 +1420,10 @@ export class SessionService {
           {
             messages: [
               {
-                content: buildSessionTitlePrompt(source.slice(offset, offset + chunkSize), title),
+                content: buildSessionTitlePrompt(
+                  source.slice(offset, offset + chunkSize),
+                  title,
+                ),
                 role: "user",
                 timestamp: Date.now(),
               },
@@ -1165,7 +1432,8 @@ export class SessionService {
           },
           {
             maxRetries: 1,
-            ...(titleReasoning === undefined || titleReasoning === ThinkingLevels.OFF
+            ...(titleReasoning === undefined ||
+            titleReasoning === ThinkingLevels.OFF
               ? {}
               : { reasoning: titleReasoning }),
             signal: AbortSignal.timeout(SESSION_TITLE_TIMEOUT_MS),
@@ -1173,7 +1441,11 @@ export class SessionService {
           },
         );
         const response = await stream.result();
-        if (response.stopReason === "aborted" || response.stopReason === "error") return fallback;
+        if (
+          response.stopReason === "aborted" ||
+          response.stopReason === "error"
+        )
+          return fallback;
         const text = response.content
           .flatMap((part) => (part.type === "text" ? [part.text] : []))
           .join(" ");
@@ -1202,7 +1474,8 @@ export class SessionService {
     // 单向关系：仅在 session 已被调度 Agent 关联到某个 Task 时同步其状态；未关联会话绝不自动建任务。
     this.boardTasks.recordSessionRunStarted(session.id, runId);
     this.activeProviderBySession.set(session.id, session.providerId);
-    const effectiveApprovalPolicy = session.approvalPolicy ?? this.settings.getApprovalPolicy();
+    const effectiveApprovalPolicy =
+      session.approvalPolicy ?? this.settings.getApprovalPolicy();
     const task = this.agents.startRun({
       approvalPolicy: effectiveApprovalPolicy,
       initialSeq: Math.max(session.lastSeq, snapshot.lastPersistedSeq),
@@ -1210,7 +1483,8 @@ export class SessionService {
       contextCheckpoint: snapshot.contextCheckpoint,
       contextCheckpointEventSeq: snapshot.contextCheckpointEventSeq,
       contextCheckpointHistory: snapshot.contextCheckpointHistory,
-      contextCheckpointTailStartMessageIndex: snapshot.contextCheckpointTailStartMessageIndex,
+      contextCheckpointTailStartMessageIndex:
+        snapshot.contextCheckpointTailStartMessageIndex,
       messages: snapshot.messages,
       model,
       modelId: session.modelId,
@@ -1235,7 +1509,11 @@ export class SessionService {
     });
     let title = session.title;
     if (snapshot.messages.length === 0 && title === DEFAULT_SESSION_TITLE) {
-      const generatedTitle = await this.generateSessionTitle(model, streamFn, source);
+      const generatedTitle = await this.generateSessionTitle(
+        model,
+        streamFn,
+        source,
+      );
       if (this.sessions.updateTitle(session.id, generatedTitle, Date.now())) {
         title = generatedTitle;
         this.boardTasks.syncGeneratedSessionTitle(session.id, generatedTitle);
@@ -1244,7 +1522,10 @@ export class SessionService {
     return { runId, title };
   }
 
-  private trackBackgroundTask(task: Promise<void>, context: SessionBackgroundErrorContext): void {
+  private trackBackgroundTask(
+    task: Promise<void>,
+    context: SessionBackgroundErrorContext,
+  ): void {
     let observedTask: Promise<void>;
     observedTask = task
       .catch((error: unknown) => this.onBackgroundError(error, context))
@@ -1252,6 +1533,7 @@ export class SessionService {
         this.backgroundTasks.delete(observedTask);
         this.activeSessionIds.delete(context.sessionId);
         this.activeProviderBySession.delete(context.sessionId);
+        this.onRunSettled?.(context.sessionId, context.runId);
       });
     this.backgroundTasks.add(observedTask);
   }

@@ -64,9 +64,9 @@ export interface AuthSessionRepository {
 
 export const DEFAULT_CUSTOM_MODEL_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_CUSTOM_MODEL_MAX_TOKENS = 32_000;
-export const DEFAULT_TASK_CENTER_MAX_CONCURRENT_SESSIONS = 3;
-export const MIN_TASK_CENTER_MAX_CONCURRENT_SESSIONS = 1;
-export const MAX_TASK_CENTER_MAX_CONCURRENT_SESSIONS = 12;
+export const DEFAULT_TASK_CENTER_MAX_CONCURRENT_TASKS = 3;
+export const MIN_TASK_CENTER_MAX_CONCURRENT_TASKS = 1;
+export const MAX_TASK_CENTER_MAX_CONCURRENT_TASKS = 12;
 
 export interface CustomProviderModelRecord {
   contextWindow: number;
@@ -106,10 +106,9 @@ export interface AppSettingRepository {
   getApprovalPolicy(): ApprovalPolicyValue;
   getBusySubmitBehavior(): BusySubmitBehaviorValue;
   isSubAgentEnabled(): boolean;
-  isTaskCenterHumanExtraSlotEnabled(): boolean;
   getDefaultModel(): DefaultModelSetting | null;
   getSchedulerModel(): DefaultModelSetting | null;
-  getTaskCenterMaxConcurrentSessions(): number;
+  getTaskCenterMaxConcurrentTasks(): number;
   getDisabledSkillCollectionSkillIds(): readonly string[];
   getDisabledSkillDirectories(): readonly string[];
   getInstalledSkillCollectionIds(): readonly string[];
@@ -124,8 +123,7 @@ export interface AppSettingRepository {
   setApprovalPolicy(approvalPolicy: ApprovalPolicyValue, updatedAt: number): void;
   setBusySubmitBehavior(behavior: BusySubmitBehaviorValue, updatedAt: number): void;
   setSubAgentEnabled(enabled: boolean, updatedAt: number): void;
-  setTaskCenterHumanExtraSlotEnabled(enabled: boolean, updatedAt: number): void;
-  setTaskCenterMaxConcurrentSessions(limit: number, updatedAt: number): void;
+  setTaskCenterMaxConcurrentTasks(limit: number, updatedAt: number): void;
   setDefaultModel(defaultModel: DefaultModelSetting, updatedAt: number): void;
   setSchedulerModel(schedulerModel: DefaultModelSetting | null, updatedAt: number): void;
   setDisabledSkillCollectionSkillIds(skillIds: readonly string[], updatedAt: number): void;
@@ -641,8 +639,7 @@ const BUSY_SUBMIT_BEHAVIOR_KEY = "busy_submit_behavior";
 const SUB_AGENT_ENABLED_KEY = "sub_agent_enabled";
 const DEFAULT_MODEL_KEY = "default_model";
 const SCHEDULER_MODEL_KEY = "scheduler_model";
-const TASK_CENTER_MAX_CONCURRENT_SESSIONS_KEY = "task_center_max_concurrent_sessions";
-const TASK_CENTER_HUMAN_EXTRA_SLOT_KEY = "task_center_human_extra_slot";
+const TASK_CENTER_MAX_CONCURRENT_TASKS_KEY = "task_center_max_concurrent_tasks";
 const DISABLED_SKILL_COLLECTION_SKILLS_KEY = "disabled_skill_collection_skills";
 const DISABLED_SKILL_DIRECTORIES_KEY = "disabled_skill_directories";
 const INSTALLED_SKILL_COLLECTIONS_KEY = "installed_skill_collections";
@@ -712,30 +709,18 @@ class SqliteAppSettingRepository implements AppSettingRepository {
     return value === "true";
   }
 
-  public isTaskCenterHumanExtraSlotEnabled(): boolean {
+  public getTaskCenterMaxConcurrentTasks(): number {
     const row = this.database
       .prepare("SELECT value FROM app_settings WHERE key = ?")
-      .get(TASK_CENTER_HUMAN_EXTRA_SLOT_KEY) as DatabaseRow | undefined;
-    if (!row) return true;
-    const value = readRequiredString(row, "value");
-    if (value !== "true" && value !== "false") {
-      throw new Error("Invalid database value for task center human extra slot");
-    }
-    return value === "true";
-  }
-
-  public getTaskCenterMaxConcurrentSessions(): number {
-    const row = this.database
-      .prepare("SELECT value FROM app_settings WHERE key = ?")
-      .get(TASK_CENTER_MAX_CONCURRENT_SESSIONS_KEY) as DatabaseRow | undefined;
-    if (!row) return DEFAULT_TASK_CENTER_MAX_CONCURRENT_SESSIONS;
+      .get(TASK_CENTER_MAX_CONCURRENT_TASKS_KEY) as DatabaseRow | undefined;
+    if (!row) return DEFAULT_TASK_CENTER_MAX_CONCURRENT_TASKS;
     const value = Number(readRequiredString(row, "value"));
     if (
       !Number.isSafeInteger(value) ||
-      value < MIN_TASK_CENTER_MAX_CONCURRENT_SESSIONS ||
-      value > MAX_TASK_CENTER_MAX_CONCURRENT_SESSIONS
+      value < MIN_TASK_CENTER_MAX_CONCURRENT_TASKS ||
+      value > MAX_TASK_CENTER_MAX_CONCURRENT_TASKS
     ) {
-      throw new Error("Invalid database value for task center max concurrent sessions");
+      throw new Error("Invalid database value for task center max concurrent tasks");
     }
     return value;
   }
@@ -921,29 +906,20 @@ class SqliteAppSettingRepository implements AppSettingRepository {
       .run(SUB_AGENT_ENABLED_KEY, String(enabled), updatedAt);
   }
 
-  public setTaskCenterHumanExtraSlotEnabled(enabled: boolean, updatedAt: number): void {
-    this.database
-      .prepare(
-        `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      )
-      .run(TASK_CENTER_HUMAN_EXTRA_SLOT_KEY, String(enabled), updatedAt);
-  }
-
-  public setTaskCenterMaxConcurrentSessions(limit: number, updatedAt: number): void {
+  public setTaskCenterMaxConcurrentTasks(limit: number, updatedAt: number): void {
     if (
       !Number.isSafeInteger(limit) ||
-      limit < MIN_TASK_CENTER_MAX_CONCURRENT_SESSIONS ||
-      limit > MAX_TASK_CENTER_MAX_CONCURRENT_SESSIONS
+      limit < MIN_TASK_CENTER_MAX_CONCURRENT_TASKS ||
+      limit > MAX_TASK_CENTER_MAX_CONCURRENT_TASKS
     ) {
-      throw new Error("task_center_max_concurrent_sessions must be an integer between 1 and 12");
+      throw new Error("task_center_max_concurrent_tasks must be an integer between 1 and 12");
     }
     this.database
       .prepare(
         `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       )
-      .run(TASK_CENTER_MAX_CONCURRENT_SESSIONS_KEY, String(limit), updatedAt);
+      .run(TASK_CENTER_MAX_CONCURRENT_TASKS_KEY, String(limit), updatedAt);
   }
 
   public setDefaultModel(defaultModel: DefaultModelSetting, updatedAt: number): void {

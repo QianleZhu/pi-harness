@@ -21,6 +21,7 @@ import { registerMcpRoutes } from "../routes/mcp-routes.js";
 import { registerMemoryRoutes } from "../routes/memory-routes.js";
 import { registerProviderRoutes } from "../routes/provider-routes.js";
 import { registerSchedulerMemoryRoutes } from "../routes/scheduler-memory-routes.js";
+import { registerSchedulerTraceRoutes } from "../routes/scheduler-trace-routes.js";
 import { registerSessionRoutes } from "../routes/session-routes.js";
 import { registerSkillConnectionRoutes } from "../routes/skill-connection-routes.js";
 import { registerTaskCenterRoutes } from "../routes/task-center-routes.js";
@@ -55,6 +56,7 @@ import { openHarnessDatabase } from "../storage/database.js";
 import { McpCredentialStore } from "../storage/mcp-credential-store.js";
 import { FileCredentialStore } from "../storage/provider-credential-store.js";
 import { loadSandboxCredentials } from "../storage/sandbox-credential-store.js";
+import { SchedulerTraceStore } from "../storage/scheduler-trace-store.js";
 import { SessionEventStore } from "../storage/session-event-store.js";
 import { SkillCredentialStore } from "../storage/skill-credential-store.js";
 import { isDesktopRequestAllowed } from "../utils/request-security.js";
@@ -157,6 +159,10 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   await eventStore.initialize();
   const schedulerMemory = new SchedulerMemoryService(config.schedulerRoot);
   await schedulerMemory.initialize();
+  const schedulerTraces = new SchedulerTraceStore(config.schedulerRoot, (details) => {
+    server.log.warn(details, "Skipped incomplete trailing scheduler trace line");
+  });
+  await schedulerTraces.initialize();
   const broker = new SessionEventBroker();
   const taskCenterBroker = new TaskCenterEventBroker();
   const interactions = new HumanInteractionService();
@@ -425,6 +431,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   await registerMemoryRoutes(server, config, memories);
   await registerProviderRoutes(server, config, providers);
   await registerSchedulerMemoryRoutes(server, config, schedulerMemory);
+  await registerSchedulerTraceRoutes(server, schedulerTraces);
   await registerSessionRoutes(server, config, sessions, broker, initializedSlotScheduler);
   await registerSkillConnectionRoutes(server, config, skillConnections, skillGatewayToken);
   await registerTaskCenterRoutes(server, taskCenterBroker);

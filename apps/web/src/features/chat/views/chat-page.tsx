@@ -1,7 +1,7 @@
 "use client";
 
 import { ChatConversation, ChatMessage as ChatMessagePrimitive } from "@agile-avocation/ui-pro";
-import { CodeFork } from "@gravity-ui/icons";
+import { CodeFork, FolderFlows } from "@gravity-ui/icons";
 import { Button, Chip, Skeleton, Tooltip, toast } from "@heroui/react";
 import type { ApprovalResponseDecision } from "@pi-harness/agent-runtime/harness-event";
 import {
@@ -21,6 +21,10 @@ import { useRouter } from "@tanstack/react-router";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  BOARD_TASK_STATUS_LABELS,
+  BoardTaskStatus,
+  BoardViewMode,
+  boardTaskListQueryOptions,
   cancelDispatchQueueItem,
   DispatchDeliveryMode,
   DispatchQueueList,
@@ -31,7 +35,6 @@ import {
   runDispatchQueueItemNow,
   SessionRunDispatchStatus,
   updateDispatchQueueItem,
-  useTaskCenterEvents,
 } from "../../board";
 import { appSettingsQueryOptions } from "../../settings";
 import {
@@ -185,7 +188,14 @@ export function ChatPage({ sessionId }: ChatPageProps) {
   const snapshotQuery = useQuery(sessionSnapshotQueryOptions(sessionId));
   const appSettingsQuery = useQuery(appSettingsQueryOptions());
   const dispatchQueueQuery = useQuery(dispatchQueueQueryOptions({ sessionId }));
-  useTaskCenterEvents(true);
+  const boardTasksQuery = useQuery(boardTaskListQueryOptions(false));
+  const linkedBoardTask = useMemo(
+    () =>
+      (boardTasksQuery.data ?? []).find((task) =>
+        task.sessions.some((session) => session.sessionId === sessionId),
+      ) ?? null,
+    [boardTasksQuery.data, sessionId],
+  );
   //获取当前会话的全部消息
   const snapshot = snapshotQuery.data;
   const isSnapshotReady = snapshot !== undefined;
@@ -846,6 +856,44 @@ export function ChatPage({ sessionId }: ChatPageProps) {
   return (
     <>
       <ChatNavbarActions>
+        {linkedBoardTask ? (
+          <Tooltip delay={0}>
+            <Button
+              aria-label={`查看所属任务：${linkedBoardTask.title}`}
+              className="max-w-52"
+              size="sm"
+              variant="tertiary"
+              onPress={() => {
+                void router.navigate({
+                  search: { taskId: linkedBoardTask.id, view: BoardViewMode.CHAT },
+                  to: "/board",
+                });
+              }}
+            >
+              <FolderFlows aria-hidden className="size-3.5 shrink-0 text-muted" />
+              <span className="truncate">{linkedBoardTask.title}</span>
+              <Chip
+                className="h-4 min-h-4 shrink-0 px-1.5 text-[10px]"
+                color={
+                  linkedBoardTask.status === BoardTaskStatus.WAITING
+                    ? "warning"
+                    : linkedBoardTask.status === BoardTaskStatus.CONFIRMATION
+                      ? "accent"
+                      : linkedBoardTask.status === BoardTaskStatus.COMPLETED
+                        ? "success"
+                        : "default"
+                }
+                size="sm"
+                variant="soft"
+              >
+                {BOARD_TASK_STATUS_LABELS[linkedBoardTask.status]}
+              </Chip>
+            </Button>
+            <Tooltip.Content placement="bottom">
+              跳转到任务中心查看「{linkedBoardTask.title}」
+            </Tooltip.Content>
+          </Tooltip>
+        ) : null}
         {forkedFromSessionId ? (
           forkedFromSessionTitle ? (
             <Tooltip delay={0}>

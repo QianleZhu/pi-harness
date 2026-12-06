@@ -12,7 +12,7 @@ import {
   Plus,
   TrashBin as Trash2,
 } from "@gravity-ui/icons";
-import { Dropdown, Kbd, Separator, Skeleton, Spinner, Tooltip } from "@heroui/react";
+import { Chip, Dropdown, Kbd, Separator, Skeleton, Spinner, Tooltip } from "@heroui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { DragEvent, KeyboardEvent } from "react";
 import { memo, useState } from "react";
@@ -31,6 +31,7 @@ export interface ChatSidebarProps {
   workspaces: readonly ChatWorkspace[];
   pathname: string;
   basePath: string;
+  boardAttentionCount?: number;
   disableNavigation?: boolean;
   isAddingWorkspace?: boolean;
   isPending?: boolean;
@@ -48,6 +49,7 @@ export interface ChatSidebarProps {
 
 export const ChatSidebar = memo(function ChatSidebar({
   basePath,
+  boardAttentionCount = 0,
   disableNavigation = false,
   isAddingWorkspace = false,
   isPending = false,
@@ -71,6 +73,7 @@ export const ChatSidebar = memo(function ChatSidebar({
     /Mac/.test(navigator.platform);
   const contentProps = {
     basePath,
+    boardAttentionCount,
     disableNavigation,
     isAddingWorkspace,
     isPending,
@@ -111,6 +114,7 @@ interface SidebarContentsProps extends ChatSidebarProps {
 
 function SidebarContents({
   basePath,
+  boardAttentionCount = 0,
   disableNavigation,
   idPrefix = "",
   isAddingWorkspace = false,
@@ -261,6 +265,7 @@ function SidebarContents({
                 key={item.id}
                 activePageKind={activePage.kind}
                 basePath={basePath}
+                badgeCount={item.id === "board" ? boardAttentionCount : 0}
                 disableNavigation={disableNavigation ?? false}
                 idPrefix={idPrefix}
                 item={item}
@@ -371,6 +376,7 @@ function SidebarContents({
 
 interface ChatSidebarActionItemProps {
   activePageKind: ReturnType<typeof resolveChatActivePage>["kind"];
+  badgeCount?: number;
   basePath: string;
   disableNavigation: boolean;
   idPrefix: string;
@@ -380,6 +386,7 @@ interface ChatSidebarActionItemProps {
 
 function ChatSidebarActionItem({
   activePageKind,
+  badgeCount = 0,
   basePath,
   disableNavigation,
   idPrefix,
@@ -407,7 +414,19 @@ function ChatSidebarActionItem({
         <Icon className="size-4" />
       </Sidebar.MenuIcon>
       <Sidebar.MenuLabel>{item.label}</Sidebar.MenuLabel>
-      {item.shortcut ? (
+      {badgeCount > 0 ? (
+        <Sidebar.MenuChip>
+          <Chip
+            aria-label={`${badgeCount} 项待处理`}
+            className="h-5 min-w-5 justify-center px-1.5 text-[11px] font-medium tabular-nums"
+            color="warning"
+            size="sm"
+            variant="soft"
+          >
+            {badgeCount > 99 ? "99+" : badgeCount}
+          </Chip>
+        </Sidebar.MenuChip>
+      ) : item.shortcut ? (
         <Sidebar.MenuChip>
           <Kbd className="text-[11px]">{item.shortcut}</Kbd>
         </Sidebar.MenuChip>

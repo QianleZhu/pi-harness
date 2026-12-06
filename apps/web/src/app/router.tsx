@@ -12,6 +12,7 @@ import {
 import { ApiRequestError } from "../api/request";
 import { authSessionQueryOptions } from "../features/auth/api/auth-queries";
 import { isAuthErrorCode } from "../features/auth/constants/auth-errors";
+import { type BoardRouteSearch, parseBoardSearch } from "../features/board";
 import {
   sessionListQueryOptions,
   sessionSnapshotQueryOptions,
@@ -202,7 +203,8 @@ const newChatRoute = createRoute({
 const boardRoute = createRoute({
   getParentRoute: () => chatLayoutRoute,
   path: "/board",
-  component: BoardPage,
+  validateSearch: parseBoardSearch,
+  component: BoardRoute,
 });
 
 const unknownRoute = createRoute({
@@ -227,6 +229,24 @@ const chatThreadRoute = createRoute({
     ),
   component: ChatThreadRoute,
 });
+
+function BoardRoute() {
+  const search = boardRoute.useSearch();
+  const navigate = boardRoute.useNavigate();
+
+  const handleSearchChange = (
+    updater: Partial<BoardRouteSearch> | ((prev: BoardRouteSearch) => BoardRouteSearch),
+    replace = true,
+  ) => {
+    void navigate({
+      replace,
+      search: (prev) =>
+        typeof updater === "function" ? updater(prev) : parseBoardSearch({ ...prev, ...updater }),
+    });
+  };
+
+  return <BoardPage search={search} onSearchChange={handleSearchChange} />;
+}
 
 function ChatThreadRoute() {
   const { chatId } = chatThreadRoute.useParams();

@@ -8,6 +8,7 @@ import { groupBy } from "es-toolkit";
 import { useReducedMotion } from "motion/react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { boardTaskListQueryOptions, isTaskNeedsAttention, useTaskCenterEvents } from "../../board";
 import {
   type ArchivedConversationsState,
   SettingsDialog,
@@ -76,6 +77,15 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<ChatRenameTarget | null>(null);
   const sessionsQuery = useQuery(sessionListQueryOptions());
+  const boardTasksQuery = useQuery({
+    ...boardTaskListQueryOptions(false),
+    enabled: !disableNavigation,
+  });
+  useTaskCenterEvents(!disableNavigation);
+  const boardAttentionCount = useMemo(
+    () => (boardTasksQuery.data ?? []).filter(isTaskNeedsAttention).length,
+    [boardTasksQuery.data],
+  );
   const archivedSessionsQuery = useQuery({
     ...archivedSessionListQueryOptions(),
     enabled: false,
@@ -419,6 +429,7 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
       sidebar={
         <ChatSidebar
           basePath={basePath}
+          boardAttentionCount={boardAttentionCount}
           disableNavigation={disableNavigation}
           isAddingWorkspace={addWorkspaceMutation.isPending}
           isPending={sessionsQuery.isPending || workspacesQuery.isPending}

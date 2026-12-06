@@ -1,4 +1,23 @@
 export {
+  type BoardTask,
+  type BoardTaskDetail,
+  deleteBoardTask,
+  getBoardTask,
+  type ListBoardTasksFilter,
+  listBoardTasks,
+  reopenBoardTask,
+  retryBoardTask,
+  stopBoardTask,
+  type TaskSession,
+  type UpdateBoardTaskInput,
+  updateBoardTask,
+} from "./api/board-task-api";
+export {
+  boardTaskDetailQueryOptions,
+  boardTaskListQueryOptions,
+  boardTaskQueryKeys,
+} from "./api/board-task-queries";
+export {
   cancelDispatchQueueItem,
   type DispatchQueueItem,
   DispatchQueueItemSchema,
@@ -17,11 +36,72 @@ export {
   dispatchQueueQueryKeys,
   dispatchQueueQueryOptions,
 } from "./api/dispatch-queue-queries";
-export { useTaskCenterEvents } from "./api/use-task-center-events";
+export {
+  deleteSchedulerMemoryFile,
+  dismissSchedulerCard,
+  getSchedulerMemoryOverview,
+  getSchedulerState,
+  getSchedulerTraceDay,
+  listSchedulerMessages,
+  listSchedulerTraceDates,
+  readSchedulerMemoryFile,
+  type SchedulerJournalEntrySummary,
+  type SchedulerMemoryDocument,
+  type SchedulerMemoryOverview,
+  type SchedulerMemorySummary,
+  type SchedulerMessage,
+  type SchedulerMessagePage,
+  type SchedulerState,
+  type SchedulerTraceDay,
+  type SchedulerTraceStep,
+  type SchedulerTraceTurn,
+  type SendSchedulerMessageInput,
+  sendSchedulerMessage,
+  type WriteSchedulerMemoryFileInput,
+  writeSchedulerMemoryFile,
+} from "./api/scheduler-api";
+export {
+  schedulerMemoryFileQueryOptions,
+  schedulerMemoryOverviewQueryOptions,
+  schedulerMessagesInfiniteQueryOptions,
+  schedulerQueryKeys,
+  schedulerStateQueryOptions,
+  schedulerTraceDatesQueryOptions,
+  schedulerTraceDayQueryOptions,
+} from "./api/scheduler-queries";
+export { upsertSchedulerMessageInCache, useTaskCenterEvents } from "./api/use-task-center-events";
 export {
   DispatchQueueList,
   type DispatchQueueListProps,
 } from "./components/dispatch-queue-list";
+export {
+  BOARD_TASK_STATUS_LABELS,
+  type BoardRouteSearch,
+  BoardTaskStatus,
+  BoardViewMode,
+  isBoardViewMode,
+  isTaskListFilter,
+  isTaskNeedsAttention,
+  parseBoardSearch,
+  SCHEDULER_MEMORY_CORE_SOURCE_IDS,
+  SCHEDULER_MEMORY_STATUS_LABELS,
+  SchedulerCardKind,
+  SchedulerCardStatus,
+  SchedulerMemoryStatus,
+  SchedulerMessageRole,
+  SchedulerTraceCompactionMode,
+  SchedulerTraceStatus,
+  SchedulerTraceStepKind,
+  SchedulerTraceStepStatus,
+  TASK_SESSION_STATUS_LABELS,
+  TaskAttentionKind,
+  TaskListFilter,
+  TaskReportOutcome,
+  TaskSessionExecutionStatus,
+  TaskSessionSummarySource,
+  WorkspaceIsolationMode,
+  WorktreeState,
+} from "./constants/board-task";
 export {
   DISPATCH_SOURCE_LABELS,
   DispatchDeliveryMode,

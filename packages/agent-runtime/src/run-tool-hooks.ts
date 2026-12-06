@@ -142,12 +142,23 @@ export class RunToolHooks {
     });
   }
 
+  /** 规范化当前工作区根目录，用作跨 Session 的命令执行互斥键（Windows 忽略盘符大小写差异）。 */
+  private async workspaceCommandKey(): Promise<string> {
+    const canonicalRoot = await resolveWorkspacePath({
+      path: ".",
+      protectedPaths: this.options.protectedPaths,
+      workspaceRoot: this.options.workspaceRoot,
+    });
+    const normalized = process.platform === "win32" ? canonicalRoot.toLowerCase() : canonicalRoot;
+    return `workspace-command:${normalized}`;
+  }
+
   /**
    * 给工具装两道“门”：审批通过是一道门，真正动手前还要再检查一次。
    * 顺序是：审批时保存目标指纹 → beforeExecute 重新评估策略和文件版本 → 工具执行
    * → afterExecute 确认读取未被改动，或记录写入后的新版本。
    * 例如 A 读完文件后 B 改了它，A 随后 edit_file 会被拦下，必须重新读取。
-   * run_command 可能修改任意已读文件，因此执行后会清空本次执行的读取指纹。
+   * run_command 在同一工作区跨 Session 串行执行，且执行后会清空本次执行的读取指纹。
    */
   public setToolExecutionHooks(
     registry: ToolRegistry,
@@ -155,10 +166,15 @@ export class RunToolHooks {
     skillRegistry = this.options.skillRegistry,
   ): void {
     registry.setExecutionHooks({
-      executionKey: async (toolName, params) =>
-        toolName === "edit_file" || toolName === "write_file"
-          ? this.toolPath(params, toolName === "write_file")
-          : undefined,
+      executionKey: async (toolName, params) => {
+        if (toolName === "edit_file" || toolName === "write_file") {
+          return this.toolPath(params, toolName === "write_file");
+        }
+        if (toolName === "run_command") {
+          return this.workspaceCommandKey();
+        }
+        return undefined;
+      },
       beforeExecute: async (toolName, toolCallId, params, signal) => {
         const key = this.callKey(toolCallId, executionId);
         if (toolName === "read_file") {

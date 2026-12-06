@@ -10,7 +10,7 @@ import { ChatViewToggle } from "./chat-view-toggle";
 
 const NAV_TITLES: Record<Exclude<ChatPageKind, "thread">, { title: string; subtitle: string }> = {
   board: {
-    subtitle: "掌握 AI 执行、等待处理与验收状态",
+    subtitle: "调度对话、轨迹追踪与长期记忆",
     title: "任务中心",
   },
   new: { subtitle: "开始一段全新的对话", title: "新对话" },

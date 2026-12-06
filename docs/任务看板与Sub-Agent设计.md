@@ -1,103 +1,80 @@
-# 任务看板与 Sub Agent 的当前实现
+# 任务中心与 Sub Agent 的当前实现
 
-运行核心见 [Sub Agent 核心设计](./Sub-Agent核心设计.md)，会话入口见 [对话中的 Sub Agent](./对话Sub-Agent设计.md)。
+运行核心见 [Sub Agent 核心设计](./Sub-Agent核心设计.md)，会话入口见 [对话中的 Sub Agent](./对话Sub-Agent设计.md)，多任务调度详细技术方案见 [多任务管理与调度技术方案](./多任务管理与调度-技术方案.md)。
 
-## 1. 定位与数据边界
+## 1. 定位与三层架构
 
-`/board` 已使用 daemon 的真实任务数据，是一个聚合所有 Workspace 的全局看板。Web 不提供 Workspace 分栏、筛选或看板内搜索；卡片与详情显示 Workspace 归属。底层查询 API 仍支持可选 `workspaceId`，当前 Web 不使用该参数。
+`/board` 是聚合所有 Workspace 的 **IM 任务中心**，采用「顶栏 `调度 | Trace | 记忆` 三态切换 + 左侧任务列表 + 右侧常驻调度 IM / 极简任务详情」布局，不再保留旧五列看板。
 
-`BoardTask` 是可管理和确认的任务对象；`Session` 是对话上下文；顶层 `Run` 是一次执行；Plan/Todos 是工作状态。Sub Agent 是该 Run 内的执行分支。待开始任务尚未绑定 Session/Run，启动后 BoardTask 与顶层 Run 一对一关联。同一 Session 后续新建顶层 Run 会产生新的 BoardTask。
+任务与会话采用单向 **`1 Task : N Sessions`** 关系：
+
+- **Task（`board_tasks`）** 仅由调度 Agent 创建与维护，Web 不提供手动「新建任务」弹窗。
+- **Session（`sessions`）** 不区分创建来源；用户在 `/new` 自建或 `/$chatId` 直聊不会自动创建/关联 Task，全局侧边栏始终保留全部会话入口。
+
+运行时采用三层异步结构，互不阻塞：
 
 ```text
-BoardTask
-└── Session
-    └── Root Run（一个任务关联一次顶层执行）
-        ├── Plan / Todos
-        ├── 主 Agent
-        └── Sub Agent 执行树
+第 1 层 · SchedulerService（常驻调度 Agent，全局唯一）
+  └─ 仅消费用户 IM 消息，快响应派活与日常对话；维护 Pizza 风格独立记忆与按日 Trace
+       │
+       ▼ 异步派发目标 / 追加指令
+第 2 层 · TaskWorkerService（并发 Task Worker 池，按 Task 隔离上下文）
+  └─ 在 <schedulerRoot>/workers/<taskId>.jsonl 独立持久化协调历史；
+     附身普通 Session 派发可见消息、等待 1~N 个会话停下、过滤思考链提取纯文本结论并原子推送 IM 卡片
+       │
+       ▼ 经 SessionSlotScheduler 放行 / 排队
+第 3 层 · 普通 Session（SessionService + RunCoordinator + SubAgentTree）
+  └─ 保持原样，不挂专用任务 Prompt 或额外汇报工具；子 Agent 仍作为单次 Run 内的执行分支
 ```
 
-当前看板仍以 Root Run 为卡片单位，任务详情尚未展示子执行树或子任务摘要。审批、输入与文件变更可以来自该 Run 中的主 Agent 或子 Agent。
+## 2. 状态归约、并发槽位与底层互斥保护
 
-## 2. 状态如何更新
+### 2.1 统一确定性状态归约
 
-| 状态 | 页面列 | 颜色 | 当前触发 |
-|---|---|---|---|
-| `pending` | 待开始 | 灰 | 用户创建任务，尚未关联 Run。 |
-| `in_progress` | 执行中 | 蓝 | 关联/启动 Run、`run.resumed`、审批或输入解决。 |
-| `waiting` | 需处理 | 橙 | `run.awaiting_input`、审批/输入请求、输入过期、根 Run 失败或中止。 |
-| `confirmation` | 待确认 | 紫 | 根 `run.completed`。 |
-| `completed` | 已完成 | 绿 | 用户确认待确认任务。 |
+任务状态与 `attentionKind` 由 `BoardTaskReducer` 跨全部关联 `task_sessions`、所有未解决 `HumanInteractionService` 审批/提问及 `session_dispatch_queue` 统一归约，不再按单条最后事件覆写：
 
-状态由 `BoardTaskService.handleEvent()` 更新，普通看板状态不提供任意改列接口。`PATCH` 中的 `status` 只接受 `completed`，service 只允许待确认或已完成任务确认完成。
+| 状态 | 含义 | 典型触发 |
+|---|---|---|
+| `pending` | 待开始 | 已创建任务但尚未绑定/启动会话。 |
+| `queued` | 排队中 | 关联会话有待执行队列且尚无运行中会话。 |
+| `in_progress` | 执行中 | 至少一个关联会话正在运行且无待处理阻塞。 |
+| `waiting` | 需处理 | 任一关联会话存在待审批/Plan 确认/提问，或失败/中止/受阻（`attentionKind` 标明细分原因）。 |
+| `confirmation` | 待验收 | 全部活动会话结束且已有就绪结果，等待用户确认完成或打回修改。 |
+| `completed` | 已完成 | 用户显式确认完成。 |
 
-跨列拖拽表达操作：待开始 → 执行中会后台启动任务；待确认 → 已完成会确认结果。其他跨列拖拽保持原状态并提示状态由运行过程更新。列内拖动可以由 Kanban 处理，但没有持久化排序 API，重新加载会恢复数据库顺序。
+### 2.2 Task 级并发槽位与待执行队列
 
-当前状态推进按**最后收到的相关事件**更新，不按所有待审批/待输入事项整体归约。例如两个子任务都等待审批时，解决其中一个会把卡片改为执行中，即使另一个审批仍未解决。`attentionReason` 会继续从待处理事件中投影，因此卡片可能处于执行中同时显示等待原因。根 Run 最终完成才进入待确认；单独 `subagent.completed/failed/aborted` 不直接改卡片状态。
+- `SessionSlotScheduler` 按**活跃 Task 数量**（`app_settings.task_center_max_concurrent_tasks`，默认 `3`，范围 `1..12`）控制自动调度并发；轮到某个 Task 拿槽时，该 Task 下所有空闲且有 `queued` 队首的 Session 可一起并行启动，单个 Session 内部逐条按序执行并在失败/中止时暂停剩余队列（`prior_run_failed`）。
+- 处于 `waiting` / `confirmation` 的未归档任务继续占槽直至确认完成、归档或删除；daemon 重启时未发车的队列自动置为暂停（`daemon_restarted`），由用户一键「全部恢复」或逐条处理。
+- 未关联 Task 的普通独立会话，以及用户在 `/$chatId` 对存在待执行队列的任务会话选择「直接发送」或单条「立即执行（`runNow`）」，均不占 Task 槽位。
 
-源码：[BoardTaskService](../apps/daemon/src/services/board-task-service.ts)、[Web 看板](../apps/web/src/features/board/views/board-page.tsx)、[状态定义](../apps/web/src/features/board/constants/board-task.ts)。
+### 2.3 多 Session 共享目录的底层并发保护
 
-## 3. 持久化与读取投影
+同仓库多 Session 并发统一由底层 Session 工具执行链负责（本期不引入 `git worktree` 派生与分支合并）：
 
-SQLite `board_tasks` 已有显式 migration 和 repository，保存以下任务索引：
+- **同文件写入互斥 + 乐观指纹复查**：`ToolExecutionGuard.fileTails` 进程级按规范化文件路径串行化所有 Session / Sub Agent 的 `edit_file` / `write_file`；执行前由 `RunToolHooks` 复核 SHA-256 文件指纹，若已被其他 Session 修改则拦截报错 `WORKSPACE_CHANGED`，要求重新读取后再改。
+- **同工作区 `run_command` 跨 Session 互斥**：`RunToolHooks` 为 `run_command` 生成按规范化 `workspaceRoot` 归一的 `workspace-command:<root>` 互斥键，接入 `ToolExecutionGuard.fileTails`，确保同一目录的构建/测试/安装/Git 命令跨 Session 串行执行（不同工作区仍完全并行，并支持 `AbortSignal` 与超时中止）。
 
-| 字段 | 用途 |
+## 3. 持久化与实时同步
+
+- **SQLite**（`apps/daemon/src/storage/migrations.ts`）：
+  - `board_tasks`、`task_sessions`、`session_dispatch_queue` 保存任务、多会话关联（含去思考链最新结果摘要 `last_run_result_json`）与待执行队列；
+  - `scheduler_messages`、`scheduler_inbox`、`scheduler_context_state` 保存 IM 消息与卡片状态、用户收件箱与调度上下文分段状态。
+- **文件系统（`<globalRoot>/scheduler/`，受 `protectedPaths` 保护）**：
+  - `SOUL.md`、`memory/user-profile.md`、`memory/_index.md`、`memory/<topic>.md`、`memory/journal/YYYY-MM-DD.md`（Pizza 风格独立长期记忆，支持 SHA-256 乐观锁）；
+  - `segments/<segmentId>.jsonl`（调度上下文分段与 Worker 静默 `notice`）、`workers/<taskId>.jsonl`（Task Worker 独立上下文）、`traces/YYYY-MM-DD.jsonl`（按日脱敏 Trace）。
+- **全局轻量 SSE**：`GET /api/task-center/events?afterSeq=<n>` 经 `TaskCenterEventBroker` 广播增量事件（`task.upserted`、`task.removed`、`attention.changed`、`queue.changed`、`slots.changed`、`scheduler.state_changed`、`im.message_created`、`im.message_updated`），不推 token delta；前端在 `ChatShell` 单连接订阅并增量 patch TanStack Query 缓存，驱动侧边栏角标与 `/board` 实时刷新。
+
+## 4. 核心 API
+
+| API | 用途 |
 |---|---|
-| `id`、`workspace_id` | 任务身份与不可跨越的 Workspace。 |
-| `session_id`、`root_run_id` | 启动后绑定；Root Run 唯一约束防止重复任务。 |
-| `title`、`objective` | 用户可编辑的名称、目标/验收要求。 |
-| `status`、`position` | 状态与列内顺序；创建或跨状态更新时排在目标列末尾。 |
-| `created_at`、`updated_at`、`completed_at`、`archived_at` | 生命周期索引；`archived_at` 已有字段，尚无任务归档操作。 |
+| `GET /api/task-center/events` | 全局轻量 SSE 事件流（支持 `afterSeq` 重放与 `snapshot_required` 对齐）。 |
+| `GET/PATCH/DELETE /api/board-tasks[/:taskId]` | 查询、编辑/确认完成/归档与删除任务（不暴露手动建任务 `POST`）。 |
+| `POST /api/board-tasks/:taskId/{reopen,retry,stop}` | 打回修改、失败重试与停止任务。 |
+| `GET/PATCH/DELETE /api/dispatch-queue[/:itemId]`、`POST .../resume-all`、`POST .../run-now` | 查看/编辑/取消待执行队列、重启后全部恢复与单条立即执行。 |
+| `GET /api/scheduler/state`、`GET/POST /api/scheduler/messages`、`POST /api/scheduler/cards/:messageId/dismiss` | 读取调度状态、分页拉取/发送 IM 消息与忽略提示卡片。 |
+| `GET /api/scheduler/traces/dates`、`GET /api/scheduler/traces/:date` | 读取按日调度 Trace 日期列表与单日轨迹详情。 |
+| `GET /api/scheduler/memory`、`GET/PUT/DELETE /api/scheduler/memory/file` | 读取调度记忆概览及按 `expectedRevision` 读写删 Markdown 记忆文件。 |
 
-Plan、Todo、审批、输入与文件事件仍以 Session JSONL 为事实来源，不在任务表复制。查询先按 Session 汇集任务 Run ID，再通过 `loadRunEvents()` 只读取看板需要的事件，投影：
-
-- `currentStep`：Todo 的执行中、阻塞或待开始条目，及 Plan 的执行中/待开始步骤。
-- `progress`：Todo 排除取消项后的完成数/总数；没有 Todo 进度时使用 Plan。它不是由工具次数或子 Agent 数量推算的百分比。
-- `attentionReason`：尚未解决的审批摘要、问题或根 Run 失败/中止原因。
-- `fileChangeCount`：该根 Run 下 `file.changed` 的不同路径数量，包含子 Agent 产生的文件事件；它不表示修改次数或 diff 行数。
-- `workspaceName`：当前 Workspace 名称，缺省时回退目录名。
-
-已软移除 Workspace 的任务不出现在 repository 列表；关联会话归档本身不删除 BoardTask。Web 通过 TanStack Query 每 2 秒重新查询看板，当前没有专属看板 SSE。
-
-源码：[任务 repository](../apps/daemon/src/storage/board-task-repository.ts)、[migrations](../apps/daemon/src/storage/migrations.ts)、[查询配置](../apps/web/src/features/board/api/board-task-queries.ts)。
-
-## 4. 创建、启动与管理
-
-用户在全局 Navbar 的“新建任务”入口选择 Workspace、填写名称与目标；新任务先进入待开始。开始执行时，Web 读取 Provider 与全局默认模型设置，优先选择仍可用的默认模型，否则回退首个已启用、已配置且有模型的 Provider/Model；没有可用模型则显示错误。
-
-`useStartBoardTask()` 创建 Session，以任务目标（空目标时使用标题）作为首条消息，使用 `RunMode.DEFAULT`，并把 `boardTaskId` 提交到启动 Run API。任务在后台启动，页面继续停留在看板；用户主动“进入对话”才导航。已关联任务的详情进入原 Session，不从此入口重复启动第二个根 Run。
-
-普通新对话和已有 Session 的新顶层 Run 同样经过 `SessionService.launchRun()`，未指定任务 ID 时自动创建 BoardTask。继续当前 Run 的排队消息/插话不创建新的任务。关联已有任务时，daemon 校验 Workspace 一致并拒绝绑定另一个 Run。
-
-详情只读显示状态、目标、当前步骤、进度、等待原因与文件数。“更多”提供编辑和删除；已创建任务只能修改标题/目标，不能修改 Workspace 或手工替换关联 Run。待确认任务提供进入对话与确认完成，其他状态显示对应主操作。
-
-删除前展示确认；daemon 删除 BoardTask 记录，关联 Session、JSONL 和工作区文件保留。删除正在执行的任务也不会中止运行。删除不是归档，当前没有撤销或恢复任务记录入口。
-
-源码：[启动 Hook](../apps/web/src/features/board/hooks/use-start-board-task.ts)、[模型选择](../apps/web/src/features/board/utils/resolve-board-task-model.ts)、[详情](../apps/web/src/features/board/components/board-task-detail.tsx)、[SessionService](../apps/daemon/src/services/session-service.ts)。
-
-## 5. API
-
-| API | 当前能力 |
-|---|---|
-| `GET /api/board-tasks?workspaceId=<uuid>` | 返回未归档且所属 Workspace 未移除的任务与投影；参数可选，Web 默认全局查询。 |
-| `POST /api/board-tasks` | 接收 `workspaceId`、`title`、`objective`，创建待开始任务。 |
-| `PATCH /api/board-tasks/:taskId` | 更新标题、目标或确认 `status: completed`；不支持其他状态、归档或 position。 |
-| `DELETE /api/board-tasks/:taskId` | 删除任务记录，成功 204；保留关联会话与文件。 |
-| `POST /api/sessions/:sessionId/runs` | 可选 `boardTaskId`；未提供时自动创建该 Run 的任务。 |
-
-Route 使用 TypeBox schema，写操作复用 daemon 本地来源/同源与桌面授权检查。任务 ID 和 Workspace ID 使用 UUID；标题最长 200 字符，目标最长 20,000 字符。Web 不接触 SQLite、JSONL 或运行对象。
-
-源码：[routes](../apps/daemon/src/routes/board-task-routes.ts)、[DTO](../apps/daemon/src/dto/board-task-dto.ts)、[controller](../apps/daemon/src/controllers/board-task-controller.ts)。
-
-## 6. 实施状态与当前限制
-
-已落地：任务表及迁移、查询/创建/更新/删除 API、新 Run 自动关联、后台启动、运行事件驱动状态、JSONL 进度/等待/文件投影、全局五列、动作型拖拽、编辑、人工确认和进入原对话。空数据继续显示五列和各列的“暂无任务”，加载与读取错误单独呈现。
-
-以下能力尚未实现：
-
-- 任务归档/恢复、批量操作、列内排序持久化。
-- 任务详情内的子执行树、子任务用量或结果摘要。
-- 基于全部未解决审批/输入和活动子执行的统一状态归约。
-- 已关联失败/中止任务的专用重试/重新绑定流程；当前从原会话发起新的顶层 Run 会产生新任务。
-
-这些边界不影响 Sub Agent 在会话中的运行与 Trace；相关实际行为见 [对话中的 Sub Agent](./对话Sub-Agent设计.md)。
+源码入口：[BoardTaskService](../apps/daemon/src/services/board-task-service.ts)、[SessionSlotScheduler](../apps/daemon/src/services/session-slot-scheduler.ts)、[TaskWorkerService](../apps/daemon/src/services/task-worker-service.ts)、[SchedulerService](../apps/daemon/src/services/scheduler-service.ts)、[RunToolHooks](../packages/agent-runtime/src/run-tool-hooks.ts)、[Web 任务中心](../apps/web/src/features/board/views/board-page.tsx)。

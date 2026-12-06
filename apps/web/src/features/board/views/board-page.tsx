@@ -1,343 +1,433 @@
 "use client";
 
-import { EmptyState } from "@agile-avocation/ui-pro/empty-state";
-import type { UseKanbanReturn } from "@agile-avocation/ui-pro/kanban";
-import { Kanban, useKanban, useKanbanColumn } from "@agile-avocation/ui-pro/kanban";
-import { CircleExclamation, Plus } from "@gravity-ui/icons";
-import { Button, Chip, ProgressBar, ScrollShadow, Spinner, toast } from "@heroui/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Chip, Tabs, toast } from "@heroui/react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { useState } from "react";
-import { ChatNavbarActions, workspaceListQueryOptions } from "../../chat";
+import { useMemo, useState } from "react";
+import { ChatNavbarActions } from "../../chat";
+import { reopenBoardTask, retryBoardTask, updateBoardTask } from "../api/board-task-api";
 import {
-  type BoardTask,
-  type CreateBoardTaskInput,
-  createBoardTask,
-  deleteBoardTask,
-  updateBoardTask,
-} from "../api/board-task-api";
-import { boardTaskListQueryOptions, boardTaskQueryKeys } from "../api/board-task-queries";
-import { BoardTaskDetail } from "../components/board-task-detail";
-import { BoardTaskDialog } from "../components/board-task-dialog";
-import { BOARD_TASK_COLUMNS, BoardTaskStatus, isBoardTaskStatus } from "../constants/board-task";
-import { useStartBoardTask } from "../hooks/use-start-board-task";
+  boardTaskDetailQueryOptions,
+  boardTaskListQueryOptions,
+  boardTaskQueryKeys,
+} from "../api/board-task-queries";
+import { resumeAllDispatchQueue } from "../api/dispatch-queue-api";
+import { dispatchQueueQueryKeys, dispatchQueueQueryOptions } from "../api/dispatch-queue-queries";
+import { dismissSchedulerCard, sendSchedulerMessage } from "../api/scheduler-api";
+import {
+  schedulerMemoryOverviewQueryOptions,
+  schedulerMessagesInfiniteQueryOptions,
+  schedulerStateQueryOptions,
+} from "../api/scheduler-queries";
+import { upsertSchedulerMessageInCache } from "../api/use-task-center-events";
+import { SchedulerImPane } from "../components/scheduler-im-pane";
+import { SchedulerMemoryView } from "../components/scheduler-memory-view";
+import { SchedulerTraceView } from "../components/scheduler-trace-view";
+import { TaskDetailPane } from "../components/task-detail-pane";
+import { TaskListPane } from "../components/task-list-pane";
+import {
+  type BoardRouteSearch,
+  BoardTaskStatus,
+  BoardViewMode,
+  isBoardViewMode,
+  TaskListFilter,
+} from "../constants/board-task";
+import { formatLocalDateToday } from "../utils/board-format";
 
-function formatUpdatedAt(timestamp: number): string {
-  const deltaMinutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60_000));
-  if (deltaMinutes < 1) return "刚刚更新";
-  if (deltaMinutes < 60) return `${deltaMinutes} 分钟前`;
-  const deltaHours = Math.floor(deltaMinutes / 60);
-  if (deltaHours < 24) return `${deltaHours} 小时前`;
-  return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(timestamp);
+export interface BoardPageProps {
+  onSearchChange: (
+    updater: Partial<BoardRouteSearch> | ((prev: BoardRouteSearch) => BoardRouteSearch),
+    replace?: boolean,
+  ) => void;
+  search: BoardRouteSearch;
 }
 
-function BoardColumn({
-  column,
-  kanban,
-  onSelect,
-}: {
-  column: (typeof BOARD_TASK_COLUMNS)[number];
-  kanban: UseKanbanReturn<BoardTask>;
-  onSelect: (task: BoardTask) => void;
-}) {
-  const { dragAndDropHooks, items } = useKanbanColumn(kanban, column.id);
+const MobileChatPane = {
+  IM: "im",
+  TASKS: "tasks",
+} as const;
+type MobileChatPane = (typeof MobileChatPane)[keyof typeof MobileChatPane];
 
-  return (
-    <Kanban.Column className="min-h-0 overflow-hidden">
-      <Kanban.ColumnHeader>
-        <Kanban.ColumnIndicator style={{ backgroundColor: column.color }} />
-        <Kanban.ColumnTitle>{column.label}</Kanban.ColumnTitle>
-        <Kanban.ColumnCount>{items.length}</Kanban.ColumnCount>
-      </Kanban.ColumnHeader>
-      <Kanban.ColumnBody className="min-h-0 overflow-hidden">
-        <ScrollShadow
-          className="min-h-0 flex-1 overscroll-y-contain"
-          hideScrollBar
-          orientation="vertical"
-        >
-          <Kanban.CardList
-            aria-label={column.label}
-            dragAndDropHooks={dragAndDropHooks}
-            items={items}
-            renderEmptyState={() => <span className="text-sm text-muted">暂无任务</span>}
-          >
-            {(task) => (
-              <Kanban.Card onAction={() => onSelect(task)} textValue={task.title}>
-                <span
-                  className={`font-semibold leading-snug text-foreground ${
-                    task.status === BoardTaskStatus.COMPLETED ? "line-through opacity-60" : ""
-                  }`}
-                >
-                  {task.title}
-                </span>
-                <Chip className="self-start" size="sm" variant="soft">
-                  {task.workspaceName}
-                </Chip>
-
-                {task.attentionReason ? (
-                  <span className="rounded-lg bg-danger-soft px-2 py-1.5 text-xs leading-5 text-danger-soft-foreground">
-                    {task.attentionReason}
-                  </span>
-                ) : task.currentStep ? (
-                  <span className="line-clamp-2 text-xs leading-5 text-muted">
-                    {task.currentStep}
-                  </span>
-                ) : null}
-
-                {task.progress && task.progress.total > 0 ? (
-                  <span className="flex flex-col gap-1.5">
-                    <span className="flex justify-between text-xs text-muted">
-                      <span>进度</span>
-                      <span>
-                        {task.progress.completed}/{task.progress.total}
-                      </span>
-                    </span>
-                    <ProgressBar
-                      aria-label={`${task.title}进度`}
-                      maxValue={task.progress.total}
-                      value={task.progress.completed}
-                    />
-                  </span>
-                ) : null}
-
-                <span className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    {task.fileChangeCount > 0 ? (
-                      <Chip size="sm" variant="soft">
-                        {task.fileChangeCount} 个文件
-                      </Chip>
-                    ) : null}
-                  </span>
-                  <span className="shrink-0 text-xs text-muted">
-                    {formatUpdatedAt(task.updatedAt)}
-                  </span>
-                </span>
-              </Kanban.Card>
-            )}
-          </Kanban.CardList>
-        </ScrollShadow>
-      </Kanban.ColumnBody>
-    </Kanban.Column>
-  );
-}
-
-function TaskBoard({
-  onMove,
-  onSelect,
-  tasks,
-}: {
-  onMove: (task: BoardTask, status: BoardTask["status"]) => void;
-  onSelect: (task: BoardTask) => void;
-  tasks: readonly BoardTask[];
-}) {
-  const [isScrolledFromStart, setIsScrolledFromStart] = useState(false);
-  const [isScrolledToEnd, setIsScrolledToEnd] = useState(false);
-  const kanban = useKanban<BoardTask>({
-    getColumn: (item) => item.status,
-    initialItems: [...tasks],
-    setColumn: (item, column) => {
-      if (!isBoardTaskStatus(column) || item.status === column) return item;
-      onMove(item, column);
-      return item;
-    },
-  });
-
-  return (
-    <div className="relative h-full min-h-0">
-      <Kanban
-        className="session-scrollbar session-scrollbars h-full"
-        onScroll={(event) => {
-          const bounds = event.currentTarget.getBoundingClientRect();
-          const firstColumnLeft =
-            event.currentTarget.firstElementChild?.getBoundingClientRect().left;
-          const lastColumnRight =
-            event.currentTarget.lastElementChild?.getBoundingClientRect().right;
-          setIsScrolledFromStart(firstColumnLeft != null && firstColumnLeft < bounds.left - 1);
-          setIsScrolledToEnd(lastColumnRight != null && lastColumnRight <= bounds.right + 1);
-        }}
-      >
-        {BOARD_TASK_COLUMNS.map((column) => (
-          <BoardColumn column={column} kanban={kanban} key={column.id} onSelect={onSelect} />
-        ))}
-      </Kanban>
-      {isScrolledFromStart ? (
-        <div
-          aria-hidden
-          className="pointer-events-none absolute top-0 bottom-2 left-0 z-10 w-6 bg-linear-to-r from-background to-transparent"
-        />
-      ) : null}
-      {!isScrolledToEnd ? (
-        <div
-          aria-hidden
-          className="pointer-events-none absolute top-0 right-0 bottom-2 z-10 w-6 bg-linear-to-l from-background to-transparent"
-        />
-      ) : null}
-    </div>
-  );
-}
-
-export function BoardPage() {
+export function BoardPage({ onSearchChange, search }: BoardPageProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const tasksQuery = useQuery(boardTaskListQueryOptions());
-  const workspacesQuery = useQuery(workspaceListQueryOptions());
-  const startTaskMutation = useStartBoardTask();
-  const [selectedTask, setSelectedTask] = useState<BoardTask | null>(null);
-  const [editorTask, setEditorTask] = useState<BoardTask | null | undefined>(undefined);
+  const [mobileChatPane, setMobileChatPane] = useState<MobileChatPane>(MobileChatPane.IM);
+
+  const includeArchived = Boolean(search.archived);
+  const taskFilter = search.status ?? TaskListFilter.ALL;
+  const searchQueryText = search.q ?? "";
+  const selectedTaskId = search.taskId ?? null;
+
+  const tasksQuery = useQuery(boardTaskListQueryOptions(includeArchived));
+  const detailQuery = useQuery({
+    ...boardTaskDetailQueryOptions(selectedTaskId ?? ""),
+    enabled: search.view === BoardViewMode.CHAT && selectedTaskId !== null,
+  });
+  const queueQuery = useQuery(dispatchQueueQueryOptions({}));
+  const schedulerStateQuery = useQuery(schedulerStateQueryOptions());
+  const messagesQuery = useInfiniteQuery(schedulerMessagesInfiniteQueryOptions());
+  const memoryOverviewQuery = useQuery(schedulerMemoryOverviewQueryOptions());
+
   const tasks = tasksQuery.data ?? [];
-  const workspaces = workspacesQuery.data ?? [];
+  const slots = queueQuery.data?.slots ?? null;
+  const assistantName = memoryOverviewQuery.data?.soul.name?.trim() || "调度助理";
 
-  const replaceTask = (task: BoardTask) => {
-    queryClient.setQueryData<readonly BoardTask[]>(boardTaskQueryKeys.list(), (current) =>
-      (current ?? []).map((item) => (item.id === task.id ? task : item)),
-    );
-    setSelectedTask((current) => (current?.id === task.id ? task : current));
-  };
+  const selectedTaskSummary = useMemo(
+    () => (selectedTaskId ? (tasks.find((task) => task.id === selectedTaskId) ?? null) : null),
+    [selectedTaskId, tasks],
+  );
+  const selectedTask = detailQuery.data ?? selectedTaskSummary;
 
-  const updateMutation = useMutation({
-    mutationFn: ({ id, input }: { id: string; input: Parameters<typeof updateBoardTask>[1] }) =>
-      updateBoardTask(id, input),
-    onSuccess: replaceTask,
-  });
-  const createMutation = useMutation({
-    mutationFn: createBoardTask,
-    onSuccess: (task) => {
-      queryClient.setQueryData<readonly BoardTask[]>(boardTaskQueryKeys.list(), (current) => [
-        ...(current ?? []),
-        task,
-      ]);
-      setEditorTask(undefined);
-      setSelectedTask(task);
-    },
-  });
-  const deleteMutation = useMutation({
-    mutationFn: deleteBoardTask,
-    onError: (error) => toast.danger(error.message || "任务删除失败"),
-    onSuccess: (_, taskId) => {
-      queryClient.setQueryData<readonly BoardTask[]>(boardTaskQueryKeys.list(), (current) =>
-        (current ?? []).filter((task) => task.id !== taskId),
-      );
-      setSelectedTask(null);
-      toast.success("任务已删除");
-    },
-  });
-
-  const saveEditor = async (input: CreateBoardTaskInput) => {
-    if (editorTask) {
-      const updated = await updateMutation.mutateAsync({
-        id: editorTask.id,
-        input: { objective: input.objective, title: input.title },
-      });
-      setEditorTask(undefined);
-      setSelectedTask(updated);
-      return;
+  const messages = useMemo(() => {
+    const pages = messagesQuery.data?.pages ?? [];
+    const byId = new Map<string, (typeof pages)[number]["messages"][number]>();
+    for (const page of [...pages].reverse()) {
+      for (const message of page.messages) {
+        byId.set(message.id, message);
+      }
     }
-    await createMutation.mutateAsync(input);
+    return [...byId.values()].sort((left, right) => left.seq - right.seq);
+  }, [messagesQuery.data?.pages]);
+
+  const sendMessageMutation = useMutation({
+    mutationFn: sendSchedulerMessage,
+    onSuccess: (created) => {
+      upsertSchedulerMessageInCache(queryClient, created);
+    },
+  });
+
+  const dismissCardMutation = useMutation({
+    mutationFn: dismissSchedulerCard,
+    onSuccess: (updated) => {
+      upsertSchedulerMessageInCache(queryClient, updated);
+    },
+  });
+
+  const resumeQueueMutation = useMutation({
+    mutationFn: resumeAllDispatchQueue,
+    onSuccess: (result) => {
+      void queryClient.invalidateQueries({ queryKey: dispatchQueueQueryKeys.all });
+      toast.success(
+        result.resumedCount > 0 ? `已恢复 ${result.resumedCount} 条待执行消息` : "队列已恢复",
+      );
+    },
+    onError: (error: unknown) => {
+      toast.danger(error instanceof Error ? error.message : "恢复队列失败");
+    },
+  });
+
+  const completeTaskMutation = useMutation({
+    mutationFn: (taskId: string) => updateBoardTask(taskId, { status: BoardTaskStatus.COMPLETED }),
+    onSuccess: (_, taskId) => {
+      void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.all });
+      void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.detail(taskId) });
+      toast.success("任务已确认完成");
+    },
+    onError: (error: unknown) => {
+      toast.danger(error instanceof Error ? error.message : "确认完成失败");
+    },
+  });
+
+  const toggleArchiveMutation = useMutation({
+    mutationFn: ({ archived, taskId }: { archived: boolean; taskId: string }) =>
+      updateBoardTask(taskId, { archived }),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.all });
+      if (updated.archivedAt !== null && !includeArchived && selectedTaskId === updated.id) {
+        onSearchChange((prev) => {
+          const { taskId: _removed, ...rest } = prev;
+          return rest;
+        });
+      }
+      toast.success(updated.archivedAt !== null ? "任务已归档" : "任务已取消归档");
+    },
+    onError: (error: unknown) => {
+      toast.danger(error instanceof Error ? error.message : "更新归档状态失败");
+    },
+  });
+
+  const reopenTaskMutation = useMutation({
+    mutationFn: ({ prompt, taskId }: { prompt: string; taskId: string }) =>
+      reopenBoardTask(taskId, { prompt }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.all });
+      toast.success("已提交打回修改");
+    },
+  });
+
+  const retryTaskMutation = useMutation({
+    mutationFn: (taskId: string) => retryBoardTask(taskId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.all });
+      toast.success("已重新派发任务");
+    },
+  });
+
+  const handleOpenTask = (taskId: string) => {
+    onSearchChange(
+      (prev) => ({
+        ...prev,
+        taskId,
+        view: BoardViewMode.CHAT,
+      }),
+      false,
+    );
   };
 
-  const boardKey = tasks.map((task) => `${task.id}:${task.status}:${task.updatedAt}`).join("|");
+  const handleCloseTask = () => {
+    onSearchChange((prev) => {
+      const { taskId: _removed, ...rest } = prev;
+      return rest;
+    }, false);
+  };
 
   return (
     <>
       <ChatNavbarActions>
-        <Button size="sm" onPress={() => setEditorTask(null)}>
-          <Plus className="size-4" />
-          新建任务
-        </Button>
+        {slots ? (
+          <Chip
+            className="hidden h-7 px-2.5 text-xs tabular-nums sm:inline-flex"
+            color={slots.queuePaused ? "warning" : "default"}
+            size="sm"
+            variant="soft"
+          >
+            {slots.activeTaskUsed}/{slots.maxConcurrentTasks} 活跃任务
+            {slots.queuedCount > 0 ? ` · ${slots.queuedCount} 排队` : ""}
+            {slots.queuePaused ? " · 已暂停" : ""}
+          </Chip>
+        ) : null}
+
+        <Tabs
+          key={search.view}
+          selectedKey={search.view}
+          variant="primary"
+          onSelectionChange={(key) => {
+            if (!isBoardViewMode(key)) return;
+            onSearchChange((prev) => ({ ...prev, view: key }), false);
+          }}
+        >
+          <Tabs.ListContainer>
+            <Tabs.List aria-label="切换任务中心视图" className="p-0.5">
+              <Tabs.Tab className="h-7 px-2.5 text-xs" id={BoardViewMode.CHAT}>
+                调度
+                <Tabs.Indicator />
+              </Tabs.Tab>
+              <Tabs.Tab className="h-7 px-2.5 text-xs" id={BoardViewMode.TRACE}>
+                Trace
+                <Tabs.Indicator />
+              </Tabs.Tab>
+              <Tabs.Tab className="h-7 px-2.5 text-xs" id={BoardViewMode.MEMORY}>
+                记忆
+                <Tabs.Indicator />
+              </Tabs.Tab>
+            </Tabs.List>
+          </Tabs.ListContainer>
+        </Tabs>
       </ChatNavbarActions>
 
-      <div className="flex h-full min-h-0 flex-col overflow-hidden px-4 pb-6 sm:pt-4 sm:pr-6 sm:pl-9!">
-        <div className="min-h-0 flex-1">
-          {tasksQuery.isPending ? (
-            <div className="flex h-full items-center justify-center">
-              <Spinner />
-            </div>
-          ) : tasksQuery.isError ? (
-            <div className="flex h-full items-center justify-center">
-              <EmptyState size="sm">
-                <EmptyState.Header>
-                  <EmptyState.Media variant="icon">
-                    <CircleExclamation />
-                  </EmptyState.Media>
-                  <EmptyState.Title>无法读取任务</EmptyState.Title>
-                  <EmptyState.Description>{tasksQuery.error.message}</EmptyState.Description>
-                </EmptyState.Header>
-                <EmptyState.Content>
-                  <Button onPress={() => void tasksQuery.refetch()}>重新加载</Button>
-                </EmptyState.Content>
-              </EmptyState>
-            </div>
-          ) : (
-            <TaskBoard
-              key={boardKey}
-              onMove={(task, status) => {
-                if (
-                  task.status === BoardTaskStatus.PENDING &&
-                  status === BoardTaskStatus.IN_PROGRESS
-                ) {
-                  if (startTaskMutation.isPending) {
-                    toast.warning("任务正在启动");
-                    return;
-                  }
-                  startTaskMutation.mutate(task);
-                  return;
-                }
-                if (
-                  task.status === BoardTaskStatus.CONFIRMATION &&
-                  status === BoardTaskStatus.COMPLETED
-                ) {
-                  updateMutation.mutate({
-                    id: task.id,
-                    input: { status: BoardTaskStatus.COMPLETED },
-                  });
-                  return;
-                }
-                toast.warning("任务状态会随实际执行自动更新");
-              }}
-              onSelect={setSelectedTask}
-              tasks={tasks}
-            />
-          )}
-        </div>
+      <div className="flex h-[calc(100svh-var(--chat-navbar-height,64px))] min-h-0 flex-col overflow-hidden bg-background">
+        {search.view === BoardViewMode.CHAT ? (
+          <>
+            {selectedTaskId === null ? (
+              <div className="flex shrink-0 items-center justify-between border-b border-separator/70 px-3 py-2 md:hidden">
+                <Tabs
+                  key={mobileChatPane}
+                  selectedKey={mobileChatPane}
+                  variant="primary"
+                  onSelectionChange={(key) => {
+                    if (key === MobileChatPane.IM || key === MobileChatPane.TASKS) {
+                      setMobileChatPane(key);
+                    }
+                  }}
+                >
+                  <Tabs.ListContainer>
+                    <Tabs.List aria-label="切换移动端任务中心面板" className="p-0.5">
+                      <Tabs.Tab className="h-7 px-3 text-xs" id={MobileChatPane.IM}>
+                        调度对话
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                      <Tabs.Tab className="h-7 px-3 text-xs" id={MobileChatPane.TASKS}>
+                        任务列表（{tasks.length}）
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                    </Tabs.List>
+                  </Tabs.ListContainer>
+                </Tabs>
+              </div>
+            ) : null}
 
-        {selectedTask ? (
-          <BoardTaskDetail
-            isDeleting={deleteMutation.isPending && deleteMutation.variables === selectedTask.id}
-            isStarting={
-              startTaskMutation.isPending && startTaskMutation.variables?.id === selectedTask.id
-            }
-            onClose={() => setSelectedTask(null)}
-            onDelete={() => deleteMutation.mutate(selectedTask.id)}
-            onEdit={() => {
-              setEditorTask(selectedTask);
-              setSelectedTask(null);
-            }}
-            onOpenConversation={() =>
-              selectedTask.sessionId && router.history.push(`/${selectedTask.sessionId}`)
-            }
-            onStart={() =>
-              startTaskMutation.mutate(selectedTask, {
-                onSuccess: () => setSelectedTask(null),
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <div
+                className={`h-full min-h-0 w-full md:block md:w-[310px] md:shrink-0 lg:w-[340px] ${
+                  selectedTaskId === null && mobileChatPane === MobileChatPane.TASKS
+                    ? "block"
+                    : "hidden"
+                }`}
+              >
+                <TaskListPane
+                  errorMessage={tasksQuery.isError ? tasksQuery.error.message : null}
+                  filter={taskFilter}
+                  includeArchived={includeArchived}
+                  isLoading={tasksQuery.isPending}
+                  isResumingQueue={resumeQueueMutation.isPending}
+                  searchQuery={searchQueryText}
+                  selectedTaskId={selectedTaskId}
+                  slots={slots}
+                  tasks={tasks}
+                  onFilterChange={(nextFilter) =>
+                    onSearchChange((prev) => {
+                      const next = { ...prev };
+                      if (nextFilter === TaskListFilter.ALL) {
+                        delete next.status;
+                      } else {
+                        next.status = nextFilter;
+                      }
+                      return next;
+                    })
+                  }
+                  onIncludeArchivedChange={(nextArchived) =>
+                    onSearchChange((prev) => {
+                      const next = { ...prev };
+                      if (nextArchived) {
+                        next.archived = true;
+                      } else {
+                        delete next.archived;
+                      }
+                      return next;
+                    })
+                  }
+                  onResumeQueue={() => resumeQueueMutation.mutate()}
+                  onRetryLoad={() => void tasksQuery.refetch()}
+                  onSearchQueryChange={(nextQuery) =>
+                    onSearchChange((prev) => {
+                      const next = { ...prev };
+                      if (nextQuery.trim().length === 0) {
+                        delete next.q;
+                      } else {
+                        next.q = nextQuery;
+                      }
+                      return next;
+                    })
+                  }
+                  onSelectTask={(taskId) => {
+                    handleOpenTask(taskId);
+                    setMobileChatPane(MobileChatPane.IM);
+                  }}
+                />
+              </div>
+
+              <div
+                className={`h-full min-h-0 min-w-0 flex-1 md:block ${
+                  selectedTaskId !== null || mobileChatPane === MobileChatPane.IM
+                    ? "block"
+                    : "hidden"
+                }`}
+              >
+                {selectedTaskId !== null ? (
+                  <TaskDetailPane
+                    errorMessage={detailQuery.isError ? detailQuery.error.message : null}
+                    isArchiving={toggleArchiveMutation.isPending}
+                    isCompleting={completeTaskMutation.isPending}
+                    isLoading={detailQuery.isPending}
+                    task={selectedTask}
+                    onBack={handleCloseTask}
+                    onComplete={() => {
+                      if (selectedTask) completeTaskMutation.mutate(selectedTask.id);
+                    }}
+                    onOpenSession={(sessionId) => {
+                      void router.navigate({
+                        params: { chatId: sessionId },
+                        to: "/$chatId",
+                      });
+                    }}
+                    onRetryLoad={() => void detailQuery.refetch()}
+                    onToggleArchive={() => {
+                      if (!selectedTask) return;
+                      toggleArchiveMutation.mutate({
+                        archived: selectedTask.archivedAt === null,
+                        taskId: selectedTask.id,
+                      });
+                    }}
+                  />
+                ) : (
+                  <SchedulerImPane
+                    assistantName={assistantName}
+                    hasMoreMessages={Boolean(messagesQuery.hasNextPage)}
+                    isFetchingMore={messagesQuery.isFetchingNextPage}
+                    isLoading={messagesQuery.isPending}
+                    isSending={sendMessageMutation.isPending}
+                    isTyping={schedulerStateQuery.data?.isTyping ?? false}
+                    messages={messages}
+                    tasks={tasks}
+                    onConfirmTask={async (taskId) => {
+                      await completeTaskMutation.mutateAsync(taskId);
+                    }}
+                    onDismissCard={async (messageId) => {
+                      await dismissCardMutation.mutateAsync(messageId);
+                    }}
+                    onLoadMore={() => {
+                      if (messagesQuery.hasNextPage && !messagesQuery.isFetchingNextPage) {
+                        void messagesQuery.fetchNextPage();
+                      }
+                    }}
+                    onOpenTask={handleOpenTask}
+                    onOpenTodayTrace={() =>
+                      onSearchChange(
+                        (prev) => ({
+                          ...prev,
+                          date: formatLocalDateToday(),
+                          view: BoardViewMode.TRACE,
+                        }),
+                        false,
+                      )
+                    }
+                    onReopenTask={async (taskId, prompt) => {
+                      await reopenTaskMutation.mutateAsync({ prompt, taskId });
+                    }}
+                    onResumeQueue={async () => {
+                      await resumeQueueMutation.mutateAsync();
+                    }}
+                    onRetryTask={async (taskId) => {
+                      await retryTaskMutation.mutateAsync(taskId);
+                    }}
+                    onSendMessage={async (input) => {
+                      await sendMessageMutation.mutateAsync({
+                        ...(input.mentionedTaskIds.length > 0
+                          ? { mentionedTaskIds: input.mentionedTaskIds }
+                          : {}),
+                        ...(input.replyToMessageId === null
+                          ? {}
+                          : { replyToMessageId: input.replyToMessageId }),
+                        text: input.text,
+                      });
+                    }}
+                  />
+                )}
+              </div>
+            </div>
+          </>
+        ) : search.view === BoardViewMode.TRACE ? (
+          <SchedulerTraceView
+            selectedDate={search.date}
+            onDateChange={(nextDate) => onSearchChange((prev) => ({ ...prev, date: nextDate }))}
+            onOpenTask={handleOpenTask}
+          />
+        ) : (
+          <SchedulerMemoryView
+            selectedSourceId={search.sourceId}
+            onSelectSourceId={(nextSourceId) =>
+              onSearchChange((prev) => {
+                const next = { ...prev };
+                if (nextSourceId) {
+                  next.sourceId = nextSourceId;
+                } else {
+                  delete next.sourceId;
+                }
+                return next;
               })
             }
-            onConfirm={() =>
-              updateMutation.mutate({
-                id: selectedTask.id,
-                input: { status: BoardTaskStatus.COMPLETED },
-              })
-            }
-            task={selectedTask}
           />
-        ) : null}
-        {editorTask !== undefined ? (
-          <BoardTaskDialog
-            isSaving={createMutation.isPending || updateMutation.isPending}
-            onClose={() => setEditorTask(undefined)}
-            onSave={saveEditor}
-            {...(editorTask ? { task: editorTask } : {})}
-            workspaces={workspaces}
-          />
-        ) : null}
+        )}
       </div>
     </>
   );

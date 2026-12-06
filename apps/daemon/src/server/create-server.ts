@@ -21,6 +21,7 @@ import { registerMcpRoutes } from "../routes/mcp-routes.js";
 import { registerMemoryRoutes } from "../routes/memory-routes.js";
 import { registerProviderRoutes } from "../routes/provider-routes.js";
 import { registerSchedulerMemoryRoutes } from "../routes/scheduler-memory-routes.js";
+import { registerSchedulerRoutes } from "../routes/scheduler-routes.js";
 import { registerSchedulerTraceRoutes } from "../routes/scheduler-trace-routes.js";
 import { registerSessionRoutes } from "../routes/session-routes.js";
 import { registerSkillConnectionRoutes } from "../routes/skill-connection-routes.js";
@@ -41,6 +42,7 @@ import { McpToolService } from "../services/mcp-tool-service.js";
 import { MemoryRecorderService } from "../services/memory-recorder.js";
 import { ProviderService } from "../services/provider-service.js";
 import { SchedulerMemoryService } from "../services/scheduler-memory-service.js";
+import { SchedulerService } from "../services/scheduler-service.js";
 import { SessionEventService } from "../services/session-event-service.js";
 import { SessionService } from "../services/session-service.js";
 import { SessionSlotScheduler } from "../services/session-slot-scheduler.js";
@@ -188,8 +190,17 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   const sessionEvents = new SessionEventService(database.sessions, eventStore, broker, boardTasks);
   let slotScheduler: SessionSlotScheduler | undefined;
   let taskWorkers: TaskWorkerService | undefined;
-  // Run 开始在事件写入前登记，结束在 JSONL 持久化后进入待分析状态；同步通知并发槽位调度器与 TaskWorker 结果收集。
+  let schedulerService: SchedulerService | undefined;
+  // Run 开始在事件写入前登记，结束在 JSONL 持久化后进入待分析状态；同步通知并发槽位调度器、TaskWorker 结果收集与审批/提问直推卡片。
   sessionEvents.setRunLifecycleObserver((event, phase) => {
+    if (phase === "after") {
+      void schedulerService?.handleSessionHarnessEvent(event).catch((error: unknown) => {
+        server.log.error(
+          { err: error, sessionId: event.sessionId, type: event.type },
+          "Scheduler direct card bridge failed",
+        );
+      });
+    }
     if (!event.runId) return;
     if (phase === "before" && event.type === HarnessEventType.RUN_STARTED) {
       const session = database.sessions.find(event.sessionId);
@@ -238,6 +249,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
       (agents?.isProviderActive(providerId) ?? false) ||
       (sessions?.isProviderActive(providerId) ?? false) ||
       (taskWorkers?.isProviderActive(providerId) ?? false) ||
+      (schedulerService?.isProviderActive(providerId) ?? false) ||
       (dreamingWorker?.isProviderActive(providerId) ?? false),
     () => dreamingWorker?.isActive() ?? false,
   );
@@ -397,18 +409,79 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     },
   );
   taskWorkers = initializedTaskWorkers;
+  const initializedScheduler = new SchedulerService(
+    database.scheduler,
+    schedulerSegments,
+    schedulerTraces,
+    schedulerMemory,
+    database.boardTasks,
+    database.taskSessions,
+    database.sessions,
+    database.workspaces,
+    eventStore,
+    taskCenterBroker,
+    boardTasks,
+    initializedTaskWorkers,
+    () => initializedSlotScheduler.getSlotSnapshot(),
+    (sessionId) => {
+      const activeRunId = agents.getActiveRunId(sessionId);
+      return activeRunId === null ? false : agents.abort(sessionId, activeRunId);
+    },
+    async () => {
+      const modelSetting =
+        database.appSettings.getSchedulerModel() ?? database.appSettings.getDefaultModel();
+      if (!modelSetting) {
+        throw new Error("未配置调度模型或默认模型");
+      }
+      const resolved = await providers.resolveRunModel(
+        modelSetting.providerId,
+        modelSetting.modelId,
+      );
+      return {
+        model: resolved.model,
+        streamFn: resolved.streamFn,
+        ...(modelSetting.thinkingLevel === undefined
+          ? {}
+          : { thinkingLevel: modelSetting.thinkingLevel }),
+      };
+    },
+    (error, context) => {
+      server.log.error({ err: error, ...context }, "Scheduler turn failed");
+    },
+  );
+  schedulerService = initializedScheduler;
   boardTasks.setTaskWorkerHooks({
     isActive: (taskId) => initializedTaskWorkers.isWorkerActive(taskId),
+    onDeleted: (taskId) => {
+      void initializedTaskWorkers
+        .stopTask(taskId)
+        .then(() => taskWorkerStore.deleteWorkerHistory(taskId))
+        .catch(() => undefined);
+    },
+    onReopened: (taskId, prompt) => {
+      void initializedTaskWorkers
+        .dispatchTaskObjective({ instruction: prompt, taskId })
+        .catch((error: unknown) => {
+          server.log.error({ err: error, taskId }, "Reopened TaskWorker dispatch failed");
+        });
+    },
+    onResolveCards: (taskId, resolution) => {
+      initializedScheduler.resolveTaskActionCards(taskId, resolution);
+    },
     stop: (taskId) => initializedTaskWorkers.stopTask(taskId),
   });
   initializedSlotScheduler.setTaskWorkerActiveCheck((taskId) =>
     initializedTaskWorkers.isWorkerActive(taskId),
   );
+  initializedSlotScheduler.setQueuePausedResolvedObserver(() => {
+    initializedScheduler.resolveQueuePausedNotices();
+  });
   appSettings.setConcurrencySettingsObserver(() => {
     initializedSlotScheduler.onSettingsChanged();
   });
   const startupRecovery = initializedSlotScheduler.recoverOnStartup();
   if (startupRecovery.queuePaused) {
+    initializedScheduler.publishQueuePausedNotice(startupRecovery.pausedCount);
     server.log.info(
       {
         newlyPausedCount: startupRecovery.newlyPausedCount,
@@ -417,6 +490,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
       "Paused queued dispatch items after daemon restart",
     );
   }
+  initializedScheduler.resumePendingUserMessagesOnStartup();
   boardTasks.setSessionOperations({
     deliverPrompt: async (input) => {
       const result = await initializedSlotScheduler.enqueueOrDeliver({
@@ -506,6 +580,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     computerUsePermissions.close();
     workspaces.close();
     await dreamingWorker.close();
+    await initializedScheduler.close();
     await initializedTaskWorkers.close();
     initializedSlotScheduler.close();
     await sessions.close();
@@ -526,6 +601,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   await registerMemoryRoutes(server, config, memories);
   await registerProviderRoutes(server, config, providers);
   await registerSchedulerMemoryRoutes(server, config, schedulerMemory);
+  await registerSchedulerRoutes(server, config, initializedScheduler);
   await registerSchedulerTraceRoutes(server, schedulerTraces);
   await registerSessionRoutes(server, config, sessions, broker, initializedSlotScheduler);
   await registerSkillConnectionRoutes(server, config, skillConnections, skillGatewayToken);

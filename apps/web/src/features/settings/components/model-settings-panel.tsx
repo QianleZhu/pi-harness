@@ -237,6 +237,73 @@ export function ModelSettingsPanel() {
             </div>
           )}
         </SettingsRow>
+        <SettingsRow
+          description="用于任务中心调度助理与 Task Worker 协调；未选择时自动复用默认模型。"
+          title="调度 Agent 模型"
+        >
+          {providersQuery.isPending || isLoading ? (
+            <Skeleton
+              aria-label="正在加载调度 Agent 模型"
+              className="h-10 w-full rounded-xl @xl/settings:w-56"
+            />
+          ) : (
+            <div className="flex items-center gap-2">
+              <ModelPicker
+                compactMobile={false}
+                isDisabled={isSaving("schedulerModel")}
+                providers={enabledProviders}
+                selectedModelKey={
+                  settings?.schedulerModel
+                    ? createModelSelectionKey(
+                        settings.schedulerModel.providerId,
+                        settings.schedulerModel.modelId,
+                      )
+                    : null
+                }
+                onModelChange={(key) => {
+                  if (typeof key !== "string") return;
+                  const provider = enabledProviders.find((item) =>
+                    item.models.some((model) => createModelSelectionKey(item.id, model.id) === key),
+                  );
+                  const model = provider?.models.find(
+                    (item) => createModelSelectionKey(provider.id, item.id) === key,
+                  );
+                  if (!provider || !model) return;
+                  void updateSettings({
+                    schedulerModel: {
+                      modelId: model.id,
+                      providerId: provider.id,
+                      thinkingLevel: resolveThinkingLevel(
+                        model.thinkingLevels,
+                        settings?.schedulerModel?.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
+                      ),
+                    },
+                  }).catch((error: unknown) => {
+                    toast.danger(
+                      error instanceof Error ? error.message : "保存调度 Agent 模型失败",
+                    );
+                  });
+                }}
+              />
+              {settings?.schedulerModel ? (
+                <Button
+                  size="sm"
+                  variant="tertiary"
+                  isDisabled={isSaving("schedulerModel")}
+                  onPress={() => {
+                    void updateSettings({ schedulerModel: null }).catch((error: unknown) => {
+                      toast.danger(
+                        error instanceof Error ? error.message : "重置调度 Agent 模型失败",
+                      );
+                    });
+                  }}
+                >
+                  跟随默认
+                </Button>
+              ) : null}
+            </div>
+          )}
+        </SettingsRow>
       </div>
 
       <div className="mt-8 flex items-center justify-between gap-4">

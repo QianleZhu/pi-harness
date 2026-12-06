@@ -204,6 +204,7 @@ export class SessionSlotScheduler {
   private pausedRestartCount = 0;
   private isClosed = false;
   private isTaskWorkerActive: ((taskId: string) => boolean) | null = null;
+  private onQueuePausedResolved: (() => void) | null = null;
 
   public constructor(
     private readonly dispatchQueue: DispatchQueueRepository,
@@ -271,6 +272,10 @@ export class SessionSlotScheduler {
     this.isTaskWorkerActive = check;
   }
 
+  public setQueuePausedResolvedObserver(observer: () => void): void {
+    this.onQueuePausedResolved = observer;
+  }
+
   public listQueue(
     filter: { includeResolved?: boolean; sessionId?: string; taskId?: string } = {},
   ): DispatchQueueListResult {
@@ -331,6 +336,7 @@ export class SessionSlotScheduler {
     );
     this.queuePaused = false;
     this.pausedRestartCount = 0;
+    this.onQueuePausedResolved?.();
     for (const sessionId of affectedSessions) {
       this.taskSync.syncSessionQueueChanged(sessionId);
     }

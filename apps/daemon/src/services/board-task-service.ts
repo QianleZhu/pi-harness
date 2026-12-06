@@ -267,6 +267,9 @@ export class BoardTaskService {
     null;
   private isTaskWorkerActive: ((taskId: string) => boolean) | null = null;
   private onTaskWorkerStop: ((taskId: string) => Promise<boolean> | boolean) | null = null;
+  private onTaskActionCardsResolve: ((taskId: string, resolution: string) => void) | null = null;
+  private onTaskReopenedToWorker: ((taskId: string, prompt: string) => void) | null = null;
+  private onTaskDeletedCleanup: ((taskId: string) => void) | null = null;
 
   public constructor(
     private readonly tasks: BoardTaskRepository,
@@ -296,10 +299,16 @@ export class BoardTaskService {
 
   public setTaskWorkerHooks(hooks: {
     isActive: (taskId: string) => boolean;
+    onDeleted?: (taskId: string) => void;
+    onReopened?: (taskId: string, prompt: string) => void;
+    onResolveCards?: (taskId: string, resolution: string) => void;
     stop: (taskId: string) => Promise<boolean> | boolean;
   }): void {
     this.isTaskWorkerActive = hooks.isActive;
     this.onTaskWorkerStop = hooks.stop;
+    this.onTaskActionCardsResolve = hooks.onResolveCards ?? null;
+    this.onTaskReopenedToWorker = hooks.onReopened ?? null;
+    this.onTaskDeletedCleanup = hooks.onDeleted ?? null;
   }
 
   public async loadViewById(taskId: string): Promise<BoardTaskView | null> {
@@ -490,6 +499,8 @@ export class BoardTaskService {
     if (!this.tasks.delete(taskId)) {
       throw new BoardTaskServiceError(BoardTaskErrorCode.NOT_FOUND, "看板任务不存在");
     }
+    this.onTaskActionCardsResolve?.(taskId, "deleted");
+    this.onTaskDeletedCleanup?.(taskId);
     this.onTaskSlotStateChanged?.(taskId);
     this.broker.publish(TaskCenterEventType.TASK_REMOVED, { taskId });
   }
@@ -571,6 +582,12 @@ export class BoardTaskService {
       }
     }
 
+    if (input.status === BoardTaskStatus.COMPLETED || input.archived === true) {
+      this.onTaskActionCardsResolve?.(
+        taskId,
+        input.status === BoardTaskStatus.COMPLETED ? "completed" : "archived",
+      );
+    }
     if (input.status !== undefined || input.archived !== undefined) {
       this.onTaskSlotStateChanged?.(taskId, {
         allowAcquire: input.archived === false,
@@ -600,10 +617,15 @@ export class BoardTaskService {
       completedAt: null,
       updatedAt: now,
     });
-    await this.sessionOperations.deliverPrompt({
-      prompt,
-      sessionId: target.sessionId,
-    });
+    this.onTaskActionCardsResolve?.(task.id, "reopened");
+    if (input.sessionId === undefined && this.onTaskReopenedToWorker !== null) {
+      this.onTaskReopenedToWorker(task.id, prompt);
+    } else {
+      await this.sessionOperations.deliverPrompt({
+        prompt,
+        sessionId: target.sessionId,
+      });
+    }
     const refreshed = this.getRequired(task.id, { allowArchived: true });
     const detail = await this.buildDetailView(refreshed);
     this.broker.publish(TaskCenterEventType.TASK_UPSERTED, this.stripDetailFields(detail));
@@ -649,10 +671,15 @@ export class BoardTaskService {
       completedAt: null,
       updatedAt: now,
     });
-    await this.sessionOperations.deliverPrompt({
-      prompt,
-      sessionId: target.sessionId,
-    });
+    this.onTaskActionCardsResolve?.(task.id, "reopened");
+    if (input.sessionId === undefined && this.onTaskReopenedToWorker !== null) {
+      this.onTaskReopenedToWorker(task.id, prompt);
+    } else {
+      await this.sessionOperations.deliverPrompt({
+        prompt,
+        sessionId: target.sessionId,
+      });
+    }
     const refreshed = this.getRequired(task.id, { allowArchived: true });
     const detail = await this.buildDetailView(refreshed);
     this.broker.publish(TaskCenterEventType.TASK_UPSERTED, this.stripDetailFields(detail));

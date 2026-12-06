@@ -1,4 +1,4 @@
-export type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
+export type { Agent, AgentMessage, AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 export {
   isPlanUpdatedData,
   isTodoUpdatedData,

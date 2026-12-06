@@ -48,6 +48,7 @@ import {
   resolvePluginAppCredential,
   SkillConnectionService,
 } from "../services/skill-connection-service.js";
+import { TaskWorkerService } from "../services/task-worker-service.js";
 import { WorkspaceService } from "../services/workspace-service.js";
 import { SessionEventBroker } from "../sse/session-event-broker.js";
 import { TaskCenterEventBroker } from "../sse/task-center-event-broker.js";
@@ -56,9 +57,11 @@ import { openHarnessDatabase } from "../storage/database.js";
 import { McpCredentialStore } from "../storage/mcp-credential-store.js";
 import { FileCredentialStore } from "../storage/provider-credential-store.js";
 import { loadSandboxCredentials } from "../storage/sandbox-credential-store.js";
+import { SchedulerSegmentStore } from "../storage/scheduler-segment-store.js";
 import { SchedulerTraceStore } from "../storage/scheduler-trace-store.js";
 import { SessionEventStore } from "../storage/session-event-store.js";
 import { SkillCredentialStore } from "../storage/skill-credential-store.js";
+import { TaskWorkerStore } from "../storage/task-worker-store.js";
 import { isDesktopRequestAllowed } from "../utils/request-security.js";
 
 const LOCAL_WEB_ORIGINS = new Set(["http://127.0.0.1:5173", "http://localhost:5173"]);
@@ -163,6 +166,11 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     server.log.warn(details, "Skipped incomplete trailing scheduler trace line");
   });
   await schedulerTraces.initialize();
+  const schedulerSegments = new SchedulerSegmentStore(config.schedulerRoot);
+  await schedulerSegments.initialize();
+  const taskWorkerStore = new TaskWorkerStore(config.schedulerRoot);
+  await taskWorkerStore.initialize();
+  database.scheduler.recoverProcessingInboxOnStartup(Date.now());
   const broker = new SessionEventBroker();
   const taskCenterBroker = new TaskCenterEventBroker();
   const interactions = new HumanInteractionService();
@@ -179,7 +187,8 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   );
   const sessionEvents = new SessionEventService(database.sessions, eventStore, broker, boardTasks);
   let slotScheduler: SessionSlotScheduler | undefined;
-  // Run 开始在事件写入前登记，结束在 JSONL 持久化后进入待分析状态；同步通知并发槽位调度器。
+  let taskWorkers: TaskWorkerService | undefined;
+  // Run 开始在事件写入前登记，结束在 JSONL 持久化后进入待分析状态；同步通知并发槽位调度器与 TaskWorker 结果收集。
   sessionEvents.setRunLifecycleObserver((event, phase) => {
     if (!event.runId) return;
     if (phase === "before" && event.type === HarnessEventType.RUN_STARTED) {
@@ -200,6 +209,12 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     ) {
       database.dreaming.recordRunEnd(event.runId, event.timestamp);
       slotScheduler?.recordRunTerminalEvent(event);
+      void taskWorkers?.handleSessionRunTerminalEvent(event).catch((error: unknown) => {
+        server.log.error(
+          { err: error, runId: event.runId, sessionId: event.sessionId },
+          "Task run result extraction failed",
+        );
+      });
     }
   });
   await sessionEvents.recoverInterruptedRuns();
@@ -222,6 +237,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     (providerId) =>
       (agents?.isProviderActive(providerId) ?? false) ||
       (sessions?.isProviderActive(providerId) ?? false) ||
+      (taskWorkers?.isProviderActive(providerId) ?? false) ||
       (dreamingWorker?.isProviderActive(providerId) ?? false),
     () => dreamingWorker?.isActive() ?? false,
   );
@@ -309,7 +325,85 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   });
   sessions.setRunSettledObserver((sessionId, runId) => {
     initializedSlotScheduler.onSessionRunFinished(sessionId, runId);
+    taskWorkers?.onSessionRunSettled(sessionId);
   });
+  const initializedTaskWorkers = new TaskWorkerService(
+    database.boardTasks,
+    database.taskSessions,
+    database.dispatchQueue,
+    database.sessions,
+    database.workspaces,
+    database.appSettings,
+    database.scheduler,
+    schedulerSegments,
+    taskWorkerStore,
+    schedulerMemory,
+    eventStore,
+    interactions,
+    taskCenterBroker,
+    {
+      createSession: async (input) => {
+        const defaultModel = database.appSettings.getDefaultModel();
+        if (!defaultModel) {
+          throw new Error("未配置默认模型，无法为任务创建会话");
+        }
+        return sessions.create({
+          ...(input.approvalPolicy === undefined ? {} : { approvalPolicy: input.approvalPolicy }),
+          modelId: defaultModel.modelId,
+          providerId: defaultModel.providerId,
+          ...(defaultModel.thinkingLevel === undefined
+            ? {}
+            : { thinkingLevel: defaultModel.thinkingLevel }),
+          ...(input.title === undefined ? {} : { title: input.title }),
+          workspaceId: input.workspaceId,
+        });
+      },
+      deliverToSession: async (input) => {
+        const result = await initializedSlotScheduler.enqueueOrDeliver({
+          ...(input.deliveryMode === undefined ? {} : { deliveryMode: input.deliveryMode }),
+          input: input.input,
+          ...(input.originImMessageId === undefined
+            ? {}
+            : { originImMessageId: input.originImMessageId }),
+          sessionId: input.sessionId,
+          source: input.source,
+        });
+        if (result.status === SessionRunDispatchStatus.QUEUED) {
+          return { queued: true };
+        }
+        return { queued: false, runId: result.runId };
+      },
+      isSessionActive: (sessionId) => sessions.isSessionActive(sessionId),
+      stopSession: (sessionId) => {
+        const activeRunId = agents.getActiveRunId(sessionId);
+        return activeRunId === null ? false : agents.abort(sessionId, activeRunId);
+      },
+    },
+    {
+      attachSession: (input) => boardTasks.attachSession(input),
+      loadTaskView: (taskId) => boardTasks.loadViewById(taskId),
+      syncTaskSlot: (taskId, options) => initializedSlotScheduler.syncTaskSlot(taskId, options),
+    },
+    async () => {
+      const modelSetting =
+        database.appSettings.getSchedulerModel() ?? database.appSettings.getDefaultModel();
+      if (!modelSetting) {
+        throw new Error("未配置调度模型或默认模型");
+      }
+      return providers.resolveRunModel(modelSetting.providerId, modelSetting.modelId);
+    },
+    (error, context) => {
+      server.log.error({ err: error, ...context }, "TaskWorker execution failed");
+    },
+  );
+  taskWorkers = initializedTaskWorkers;
+  boardTasks.setTaskWorkerHooks({
+    isActive: (taskId) => initializedTaskWorkers.isWorkerActive(taskId),
+    stop: (taskId) => initializedTaskWorkers.stopTask(taskId),
+  });
+  initializedSlotScheduler.setTaskWorkerActiveCheck((taskId) =>
+    initializedTaskWorkers.isWorkerActive(taskId),
+  );
   appSettings.setConcurrencySettingsObserver(() => {
     initializedSlotScheduler.onSettingsChanged();
   });
@@ -412,6 +506,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     computerUsePermissions.close();
     workspaces.close();
     await dreamingWorker.close();
+    await initializedTaskWorkers.close();
     initializedSlotScheduler.close();
     await sessions.close();
     await mcpServers.close();

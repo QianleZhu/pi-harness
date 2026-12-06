@@ -29,6 +29,7 @@ import { SqliteDreamingRepository } from "./dreaming-repository.js";
 import { type McpServerRepository, SqliteMcpServerRepository } from "./mcp-server-repository.js";
 import { SqliteMemoryRepository } from "./memory-repository.js";
 import { DATABASE_MIGRATIONS } from "./migrations.js";
+import { type SchedulerRepository, SqliteSchedulerRepository } from "./scheduler-repository.js";
 import {
   SqliteTaskSessionRepository,
   type TaskSessionRepository,
@@ -1363,6 +1364,7 @@ export interface HarnessDatabase {
   authSessions: AuthSessionRepository;
   close(): void;
   providerSettings: ProviderSettingRepository;
+  scheduler: SchedulerRepository;
   sessions: SessionRepository;
   workspaces: WorkspaceRepository;
 }
@@ -1389,6 +1391,7 @@ export function openHarnessDatabase(databasePath: string): HarnessDatabase {
     authSessions: new SqliteAuthSessionRepository(database),
     close: () => database.close(),
     providerSettings: new SqliteProviderSettingRepository(database),
+    scheduler: new SqliteSchedulerRepository(database),
     sessions: new SqliteSessionRepository(database),
     workspaces: new SqliteWorkspaceRepository(database),
   };

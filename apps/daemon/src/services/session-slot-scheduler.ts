@@ -203,6 +203,7 @@ export class SessionSlotScheduler {
   private queuePaused = false;
   private pausedRestartCount = 0;
   private isClosed = false;
+  private isTaskWorkerActive: ((taskId: string) => boolean) | null = null;
 
   public constructor(
     private readonly dispatchQueue: DispatchQueueRepository,
@@ -264,6 +265,10 @@ export class SessionSlotScheduler {
 
   public isDirectRunSession(sessionId: SessionId): boolean {
     return this.directRunSessions.has(sessionId);
+  }
+
+  public setTaskWorkerActiveCheck(check: (taskId: string) => boolean): void {
+    this.isTaskWorkerActive = check;
   }
 
   public listQueue(
@@ -1134,6 +1139,7 @@ export class SessionSlotScheduler {
   }
 
   private shouldHoldTaskSlot(taskId: string): boolean {
+    if (this.isTaskWorkerActive?.(taskId)) return true;
     const activeSessions = this.activeTaskRunsByTaskId.get(taskId);
     if (activeSessions && activeSessions.size > 0) return true;
     const task = this.boardTasks.find(taskId);

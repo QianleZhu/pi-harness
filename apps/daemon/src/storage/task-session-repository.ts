@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { Value } from "typebox/value";
 import {
   isTaskReportOutcome,
   isTaskSessionExecutionStatus,
@@ -7,6 +8,7 @@ import {
   TaskSessionExecutionStatus,
   TaskSessionSummarySource,
 } from "../schemas/board-task.js";
+import { type TaskSessionRunResult, TaskSessionRunResultSchema } from "../schemas/task-worker.js";
 import {
   type DatabaseRow,
   readBooleanFlag,
@@ -23,7 +25,9 @@ export interface TaskSessionRecord {
   isReadOnlyHint: boolean;
   lastReportArtifacts: readonly string[] | null;
   lastReportOutcome: TaskReportOutcome | null;
+  lastRunResult: TaskSessionRunResult | null;
   latestRunId: string | null;
+  pendingWorkerReview: boolean;
   roleLabel: string | null;
   sessionId: string;
   summary: string;
@@ -39,7 +43,9 @@ export interface CreateTaskSessionRecord {
   isReadOnlyHint?: boolean;
   lastReportArtifacts?: readonly string[] | null;
   lastReportOutcome?: TaskReportOutcome | null;
+  lastRunResult?: TaskSessionRunResult | null;
   latestRunId?: string | null;
+  pendingWorkerReview?: boolean;
   roleLabel?: string | null;
   sessionId: string;
   summary?: string;
@@ -53,7 +59,9 @@ export interface UpdateTaskSessionRecord {
   isReadOnlyHint?: boolean;
   lastReportArtifacts?: readonly string[] | null;
   lastReportOutcome?: TaskReportOutcome | null;
+  lastRunResult?: TaskSessionRunResult | null;
   latestRunId?: string | null;
+  pendingWorkerReview?: boolean;
   roleLabel?: string | null;
   summary?: string;
   summarySource?: TaskSessionSummarySource;
@@ -70,6 +78,18 @@ export interface TaskSessionRepository {
   listByTaskIds(taskIds: readonly string[]): readonly TaskSessionRecord[];
   listByWorkspaceId(workspaceId: string): readonly TaskSessionRecord[];
   update(sessionId: string, input: UpdateTaskSessionRecord): TaskSessionRecord | null;
+}
+
+function readLastRunResult(row: DatabaseRow): TaskSessionRunResult | null {
+  const raw = readNullableString(row, "last_run_result_json");
+  if (raw === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  return Value.Check(TaskSessionRunResultSchema, parsed) ? (parsed as TaskSessionRunResult) : null;
 }
 
 function mapTaskSession(row: DatabaseRow): TaskSessionRecord {
@@ -92,7 +112,9 @@ function mapTaskSession(row: DatabaseRow): TaskSessionRecord {
     isReadOnlyHint: readBooleanFlag(row, "is_read_only_hint"),
     lastReportArtifacts: readNullableStringArrayJson(row, "last_report_artifacts_json"),
     lastReportOutcome,
+    lastRunResult: readLastRunResult(row),
     latestRunId: readNullableString(row, "latest_run_id"),
+    pendingWorkerReview: readBooleanFlag(row, "pending_worker_review"),
     roleLabel: readNullableString(row, "role_label"),
     sessionId: readString(row, "session_id"),
     summary: readString(row, "summary"),
@@ -112,8 +134,9 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
         `INSERT INTO task_sessions (
            task_id, session_id, role_label, is_read_only_hint,
            latest_run_id, execution_status, last_report_outcome, last_report_artifacts_json,
+           last_run_result_json, pending_worker_review,
            summary, summary_source, summary_updated_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.taskId,
@@ -124,6 +147,8 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
         record.executionStatus ?? TaskSessionExecutionStatus.IDLE,
         record.lastReportOutcome ?? null,
         record.lastReportArtifacts == null ? null : JSON.stringify(record.lastReportArtifacts),
+        record.lastRunResult == null ? null : JSON.stringify(record.lastRunResult),
+        Number(record.pendingWorkerReview ?? false),
         record.summary ?? "",
         record.summarySource ?? TaskSessionSummarySource.NONE,
         record.summaryUpdatedAt ?? null,
@@ -200,6 +225,8 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
       input.lastReportArtifacts === undefined
         ? current.lastReportArtifacts
         : input.lastReportArtifacts;
+    const lastRunResult =
+      input.lastRunResult === undefined ? current.lastRunResult : input.lastRunResult;
     this.database
       .prepare(
         `UPDATE task_sessions SET
@@ -209,6 +236,8 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
            execution_status = ?,
            last_report_outcome = ?,
            last_report_artifacts_json = ?,
+           last_run_result_json = ?,
+           pending_worker_review = ?,
            summary = ?,
            summary_source = ?,
            summary_updated_at = ?,
@@ -222,6 +251,8 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
         input.executionStatus ?? current.executionStatus,
         input.lastReportOutcome === undefined ? current.lastReportOutcome : input.lastReportOutcome,
         artifacts === null ? null : JSON.stringify(artifacts),
+        lastRunResult === null ? null : JSON.stringify(lastRunResult),
+        Number(input.pendingWorkerReview ?? current.pendingWorkerReview),
         input.summary ?? current.summary,
         input.summarySource ?? current.summarySource,
         input.summaryUpdatedAt === undefined ? current.summaryUpdatedAt : input.summaryUpdatedAt,

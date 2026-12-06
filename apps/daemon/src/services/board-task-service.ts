@@ -265,6 +265,8 @@ export class BoardTaskService {
   private onTaskEnteredConfirmation: ((task: BoardTaskView) => void) | null = null;
   private onTaskSlotStateChanged: ((taskId: string, options?: TaskSlotSyncOptions) => void) | null =
     null;
+  private isTaskWorkerActive: ((taskId: string) => boolean) | null = null;
+  private onTaskWorkerStop: ((taskId: string) => Promise<boolean> | boolean) | null = null;
 
   public constructor(
     private readonly tasks: BoardTaskRepository,
@@ -290,6 +292,20 @@ export class BoardTaskService {
     observer: (taskId: string, options?: TaskSlotSyncOptions) => void,
   ): void {
     this.onTaskSlotStateChanged = observer;
+  }
+
+  public setTaskWorkerHooks(hooks: {
+    isActive: (taskId: string) => boolean;
+    stop: (taskId: string) => Promise<boolean> | boolean;
+  }): void {
+    this.isTaskWorkerActive = hooks.isActive;
+    this.onTaskWorkerStop = hooks.stop;
+  }
+
+  public async loadViewById(taskId: string): Promise<BoardTaskView | null> {
+    const task = this.tasks.find(taskId);
+    if (!task) return null;
+    return this.loadView(task);
   }
 
   public async list(filter: BoardTaskListFilter = {}): Promise<readonly BoardTaskView[]> {
@@ -645,6 +661,7 @@ export class BoardTaskService {
 
   public async stop(taskId: string, input: StopBoardTaskInput = {}): Promise<BoardTaskDetailView> {
     const task = this.getRequired(taskId);
+    await this.onTaskWorkerStop?.(task.id);
     const links = this.taskSessions.listByTaskId(task.id);
     const now = Date.now();
     let cancelledCount = 0;
@@ -807,6 +824,7 @@ export class BoardTaskService {
     const reduced = reduceBoardTaskState({
       completedAt: current.completedAt,
       currentStatus: current.status,
+      isWorkerActive: this.isTaskWorkerActive?.(taskId) ?? false,
       sessions: sessionStates,
     });
 

@@ -1117,4 +1117,15 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
         .run(Date.now());
     },
   },
+  {
+    version: "039-task-worker-results.sql",
+    sql: `
+      ALTER TABLE task_sessions ADD COLUMN last_run_result_json TEXT CHECK (
+        last_run_result_json IS NULL OR json_valid(last_run_result_json)
+      );
+      ALTER TABLE task_sessions ADD COLUMN pending_worker_review INTEGER NOT NULL DEFAULT 0 CHECK (
+        pending_worker_review IN (0, 1)
+      );
+    `,
+  },
 ];

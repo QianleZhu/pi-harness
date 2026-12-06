@@ -103,6 +103,7 @@ export function reduceTaskSessionExecutionStatus(
 export function reduceBoardTaskState(input: {
   completedAt: number | null;
   currentStatus: BoardTaskStatus;
+  isWorkerActive?: boolean;
   sessions: readonly TaskSessionReductionState[];
 }): ReducedBoardTaskState {
   const pendingApprovals = input.sessions.flatMap((session) => session.pendingApprovals);
@@ -134,6 +135,14 @@ export function reduceBoardTaskState(input: {
       attentionKind: TaskAttentionKind.INPUT,
       attentionReason: latest?.questions[0]?.question ?? "需要补充信息",
       status: BoardTaskStatus.WAITING,
+    };
+  }
+
+  if (input.isWorkerActive) {
+    return {
+      attentionKind: null,
+      attentionReason: null,
+      status: BoardTaskStatus.IN_PROGRESS,
     };
   }
 

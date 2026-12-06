@@ -12,6 +12,7 @@ const WorkspaceSchema = Type.Object({
   createdAt: Type.Integer({ minimum: 0 }),
   id: Type.String({ minLength: 1 }),
   isAvailable: Type.Boolean(),
+  isDefault: Type.Boolean(),
   name: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
   rootPath: Type.String({ minLength: 1 }),
   updatedAt: Type.Integer({ minimum: 0 }),
@@ -46,6 +47,7 @@ function toChatWorkspace(workspace: Workspace): ChatWorkspace {
     createdAt: new Date(workspace.createdAt).toISOString(),
     id: workspace.id,
     isAvailable: workspace.isAvailable,
+    isDefault: workspace.isDefault,
     name:
       workspace.name ??
       workspace.rootPath.split(/[\\/]/).filter(Boolean).at(-1) ??

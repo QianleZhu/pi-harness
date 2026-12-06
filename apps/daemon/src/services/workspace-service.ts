@@ -38,6 +38,7 @@ import {
 } from "./file-open-service.js";
 
 const PICKER_TIMEOUT_MS = 5 * 60 * 1_000;
+const DEFAULT_WORKSPACE_NAME = "默认工作区";
 const REVEAL_TIMEOUT_MS = 10_000;
 const SKILL_INSTALL_TIMEOUT_MS = 5 * 60 * 1_000;
 const SKILL_INSTALL_MAX_BUFFER_BYTES = 1024 * 1024;
@@ -386,11 +387,19 @@ export class WorkspaceService {
   public constructor(
     private readonly workspaces: WorkspaceRepository,
     private readonly globalRoot: string,
+    private readonly defaultWorkspaceRoot: string,
     private readonly settings: AppSettingRepository,
     private readonly fileOpen: FileOpenService,
     private readonly skillGatewayUrl: string,
     private readonly getRegisteredGlobalSkills: () => readonly SkillDefinition[],
   ) {}
+
+  public async ensureDefaultWorkspace() {
+    await mkdir(this.defaultWorkspaceRoot, { recursive: true });
+    const rootPath = await resolveWorkspaceRoot(this.defaultWorkspaceRoot);
+    const workspace = this.workspaces.ensureDefault(rootPath, DEFAULT_WORKSPACE_NAME, Date.now());
+    return { ...workspace, isAvailable: true };
+  }
 
   public async list() {
     return Promise.all(
@@ -662,7 +671,10 @@ export class WorkspaceService {
   }
 
   public remove(workspaceId: string): void {
-    this.getRequired(workspaceId);
+    const workspace = this.getRequired(workspaceId);
+    if (workspace.isDefault) {
+      throw new WorkspaceServiceError(WorkspaceErrorCode.INVALID, "默认工作区不可移除");
+    }
     if (!this.workspaces.remove(workspaceId, Date.now())) {
       throw new WorkspaceServiceError(WorkspaceErrorCode.NOT_FOUND, "Workspace 不存在");
     }

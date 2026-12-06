@@ -77,6 +77,7 @@ Web 登录需要有效的 GitHub OAuth App Client ID 和 Client Secret，回调�
 | `PI_HARNESS_LOG_LEVEL` | 默认 info |
 | `PI_HARNESS_WEB_URL` | 默认 http://127.0.0.1:5173；必须为 HTTP(S) 回环 URL，也是变更请求的 Origin |
 | `PI_HARNESS_DATABASE_PATH` | 默认 ~/.pi-harness/harness.sqlite；所在目录同时成为凭据、Session、全局 Skill 与模型缓存的数据根 |
+| `PI_HARNESS_DEFAULT_WORKSPACE_PATH` | 默认 `<globalRoot>/../default-workspace`（开发模式下为仓库根 `default-workspace/`）；必须位于 `globalRoot` 之外，daemon 启动时自动创建空目录并注册为默认工作区 |
 | `PI_HARNESS_WEB_SEARCH_URL` | 默认 http://127.0.0.1:8888；必须为 HTTP(S) 回环 URL，只连接本机 SearXNG |
 | `PI_HARNESS_SKILL_GATEWAY_URL` | 默认当前 daemon 端口的回环 URL；用于插件 Gateway 与默认 OAuth 回调 |
 | `PI_HARNESS_GITHUB_CLIENT_ID` | 启用应用 GitHub 登录时提供；桌面打包必需 |
@@ -126,7 +127,7 @@ SessionEventStore 串行追加并同步写盘，seq 严格递增但可不连续�
 1. 打开 SQLite、独立 Credential Store，创建文件打开与系统权限服务。
 2. 装配 MCP 配置、Client、OAuth、诊断、插件连接，复用有效本地能力目录；仅对缺失、版本不匹配或损坏的缓存启动可取消的后台补齐。
 3. 初始化 JSONL、SSE broker 和 BoardTask 投影，恢复中断执行。
-4. 创建 ProviderService、MemoryService、AgentManager、WorkspaceService、SessionService 和 Dreaming Worker，初始化搜索索引。
+4. 创建 ProviderService、MemoryService、AgentManager、WorkspaceService（并自动确保默认工作区目录及记录存在）、SessionService 和 Dreaming Worker，初始化搜索索引。
 5. 注册 Host/Origin 与桌面 Cookie 检查，以及 auth、settings、board、health、MCP、memory、provider、session、skill、workspace 路由。桌面配置开启时额外托管 Web 与 bootstrap/shutdown。
 
 状态变更由 [request-security](../apps/daemon/src/utils/request-security.ts) 检查配置的 Web Origin 和 `x-pi-harness-request: 1`；桌面启动先用随机令牌换 daemon Cookie。SSE 断开不停止 Agent。关闭时取消预热、关闭选择器与 Workspace 操作、收束 Session/命令执行、关闭 MCP/Provider、清理 broker，最后关闭数据库。

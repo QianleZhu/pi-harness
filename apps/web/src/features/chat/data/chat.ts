@@ -78,6 +78,7 @@ export type ChatThread = {
 export type ChatWorkspace = {
   id: string;
   isAvailable: boolean;
+  isDefault: boolean;
   name: string;
   path: string;
   createdAt: string;

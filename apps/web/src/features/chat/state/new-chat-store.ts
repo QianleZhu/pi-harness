@@ -17,7 +17,7 @@ interface NewChatState {
   draft: NewChatDraft | null;
   draftVersion: number;
   workspaceId: string | null;
-  setWorkspaceId: (workspaceId: string) => void;
+  setWorkspaceId: (workspaceId: string | null) => void;
   startDraft: (input: StartNewChatDraftInput) => void;
 }
 

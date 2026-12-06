@@ -172,6 +172,7 @@ export interface SessionRecord {
 export interface WorkspaceRecord {
   createdAt: number;
   id: string;
+  isDefault: boolean;
   name: string | null;
   removedAt: number | null;
   rootPath: string;
@@ -256,6 +257,7 @@ export interface SessionRepository {
 
 export interface WorkspaceRepository {
   create(rootPath: string, createdAt: number): WorkspaceRecord;
+  ensureDefault(rootPath: string, displayName: string, now: number): WorkspaceRecord;
   find(workspaceId: string): WorkspaceRecord | null;
   list(): readonly WorkspaceRecord[];
   remove(workspaceId: string, removedAt: number): boolean;
@@ -406,6 +408,7 @@ function mapWorkspace(row: DatabaseRow): WorkspaceRecord {
   return {
     createdAt: readRequiredNumber(row, "created_at"),
     id: readRequiredString(row, "id"),
+    isDefault: readRequiredNumber(row, "is_default") === 1,
     name: readNullableString(row, "display_name"),
     removedAt: readNullableNumber(row, "removed_at"),
     rootPath: readRequiredString(row, "root_path"),
@@ -1292,6 +1295,73 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
     return workspace;
   }
 
+  public ensureDefault(rootPath: string, displayName: string, now: number): WorkspaceRecord {
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const currentDefault = this.database
+        .prepare("SELECT * FROM workspaces WHERE is_default = 1")
+        .get() as DatabaseRow | undefined;
+
+      if (currentDefault) {
+        const currentDefaultId = readRequiredString(currentDefault, "id");
+        const currentDefaultRoot = readRequiredString(currentDefault, "root_path");
+        if (currentDefaultRoot === rootPath) {
+          if (readNullableNumber(currentDefault, "removed_at") !== null) {
+            this.database
+              .prepare("UPDATE workspaces SET removed_at = NULL, updated_at = ? WHERE id = ?")
+              .run(now, currentDefaultId);
+          }
+          this.database.exec("COMMIT");
+          const workspace = this.find(currentDefaultId);
+          if (!workspace) throw new Error("Default workspace could not be read");
+          return workspace;
+        }
+        this.database
+          .prepare("UPDATE workspaces SET is_default = 0, updated_at = ? WHERE id = ?")
+          .run(now, currentDefaultId);
+      }
+
+      const existingByPath = this.database
+        .prepare("SELECT id FROM workspaces WHERE root_path = ?")
+        .get(rootPath) as DatabaseRow | undefined;
+
+      let workspaceId: string;
+      if (existingByPath) {
+        workspaceId = readRequiredString(existingByPath, "id");
+        this.database
+          .prepare(
+            `UPDATE workspaces
+             SET is_default = 1,
+                 removed_at = NULL,
+                 display_name = COALESCE(display_name, ?),
+                 updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(displayName, now, workspaceId);
+      } else {
+        workspaceId = randomUUID();
+        this.database
+          .prepare(
+            `INSERT INTO workspaces (
+               id, root_path, display_name, created_at, updated_at, removed_at, sort_order, is_default
+             )
+             SELECT ?, ?, ?, ?, ?, NULL, COALESCE(MIN(sort_order), 0) - 1, 1
+             FROM workspaces
+             WHERE removed_at IS NULL`,
+          )
+          .run(workspaceId, rootPath, displayName, now, now);
+      }
+
+      this.database.exec("COMMIT");
+      const workspace = this.find(workspaceId);
+      if (!workspace) throw new Error("Default workspace could not be read");
+      return workspace;
+    } catch (error: unknown) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   public find(workspaceId: string): WorkspaceRecord | null {
     const row = this.database.prepare("SELECT * FROM workspaces WHERE id = ?").get(workspaceId) as
       | DatabaseRow
@@ -1314,7 +1384,9 @@ class SqliteWorkspaceRepository implements WorkspaceRepository {
     return (
       this.database
         .prepare(
-          "UPDATE workspaces SET removed_at = ?, updated_at = ? WHERE id = ? AND removed_at IS NULL",
+          `UPDATE workspaces
+           SET removed_at = ?, updated_at = ?
+           WHERE id = ? AND removed_at IS NULL AND is_default = 0`,
         )
         .run(removedAt, removedAt, workspaceId).changes > 0
     );

@@ -23,6 +23,7 @@ import type { ChatNavItem, ChatNavItemId, ChatThread, ChatWorkspace } from "../d
 import { CHAT_NAV_ITEMS, resolveChatActivePage } from "../data/chat";
 import { useChatSidebarStore } from "../state/chat-sidebar-store";
 import { useNewChatStore } from "../state/new-chat-store";
+import { resolveSelectedWorkspace } from "../utils/workspace-selection";
 
 const SIDEBAR_THREAD_PAGE_SIZE = 5;
 
@@ -147,8 +148,7 @@ function SidebarContents({
     activePage.kind === "thread"
       ? activePage.thread.workspaceId
       : activePage.kind === "new"
-        ? (workspaces.find((workspace) => workspace.id === newChatWorkspaceId)?.id ??
-          workspaces[0]?.id)
+        ? resolveSelectedWorkspace(workspaces, newChatWorkspaceId)?.id
         : undefined;
 
   const clearWorkspaceDrag = () => {
@@ -476,6 +476,7 @@ function ChatSidebarWorkspaceItem({
 }: ChatSidebarWorkspaceItemProps) {
   const [visibleThreadCount, setVisibleThreadCount] = useState(SIDEBAR_THREAD_PAGE_SIZE);
   const hasMoreThreads = visibleThreadCount < threads.length;
+  const canRemove = Boolean(onRemove) && !workspace.isDefault;
   const revealLabel =
     typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)
       ? "在 Finder 中显示"
@@ -526,7 +527,7 @@ function ChatSidebarWorkspaceItem({
         {workspace.name}
       </Sidebar.MenuLabel>
       <Sidebar.MenuActions className="absolute end-2 w-16 justify-end">
-        {onRenameWorkspace || onReveal || onRemove ? (
+        {onRenameWorkspace || onReveal || canRemove ? (
           <Dropdown>
             <Dropdown.Trigger
               aria-label={`更多操作：${workspace.name}`}
@@ -542,7 +543,7 @@ function ChatSidebarWorkspaceItem({
                 onAction={(key) => {
                   if (key === "edit") onRenameWorkspace?.(workspace);
                   if (key === "reveal") onReveal?.(workspace);
-                  if (key === "remove") onRemove?.(workspace);
+                  if (key === "remove" && canRemove) onRemove?.(workspace);
                 }}
               >
                 {onRenameWorkspace ? (
@@ -557,10 +558,10 @@ function ChatSidebarWorkspaceItem({
                     {revealLabel}
                   </Dropdown.Item>
                 ) : null}
-                {onRemove && (onRenameWorkspace || onReveal) ? (
+                {canRemove && (onRenameWorkspace || onReveal) ? (
                   <Separator className="my-1" />
                 ) : null}
-                {onRemove ? (
+                {canRemove ? (
                   <Dropdown.Item className="text-danger" id="remove" textValue="移除项目">
                     <Trash2 className="size-4 text-danger" />
                     移除项目

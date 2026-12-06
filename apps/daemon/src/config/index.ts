@@ -12,6 +12,7 @@ const DEFAULT_WEB_URL = "http://127.0.0.1:5173";
 
 const EnvironmentSchema = Type.Object({
   PI_HARNESS_DATABASE_PATH: Type.Optional(Type.String({ minLength: 1 })),
+  PI_HARNESS_DEFAULT_WORKSPACE_PATH: Type.Optional(Type.String({ minLength: 1 })),
   PI_HARNESS_DESKTOP_TOKEN: Type.Optional(Type.String({ minLength: 32, maxLength: 256 })),
   PI_HARNESS_GITHUB_CALLBACK_URL: Type.Optional(Type.String({ minLength: 1 })),
   PI_HARNESS_GITHUB_CLIENT_ID: Type.Optional(Type.String({ minLength: 1 })),
@@ -53,6 +54,7 @@ export interface HarnessConfig {
   allowedCommandPrefixesPath: string;
   credentialsPath: string;
   databasePath: string;
+  defaultWorkspaceRoot: string;
   desktopToken: string | null;
   globalRoot: string;
   githubOAuth: GitHubOAuthConfig | null;
@@ -150,7 +152,7 @@ function resolveSkillOAuthClients(
   return clients;
 }
 
-function canonicalizePathSync(targetPath: string): string {
+function canonicalizePathSync(envName: string, targetPath: string): string {
   let current = resolve(targetPath);
   const missingSegments: string[] = [];
 
@@ -160,12 +162,12 @@ function canonicalizePathSync(targetPath: string): string {
       return resolve(canonical, ...missingSegments.reverse());
     } catch (error: unknown) {
       if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") {
-        throw new Error("PI_HARNESS_WORKTREES_PATH cannot be resolved", { cause: error });
+        throw new Error(`${envName} cannot be resolved`, { cause: error });
       }
 
       try {
         if (lstatSync(current).isSymbolicLink()) {
-          throw new Error("PI_HARNESS_WORKTREES_PATH must not point through a dangling symlink");
+          throw new Error(`${envName} must not point through a dangling symlink`);
         }
       } catch (lstatError: unknown) {
         if (
@@ -187,33 +189,38 @@ function canonicalizePathSync(targetPath: string): string {
   }
 }
 
-function resolveWorktreesRoot(globalRoot: string, configuredPath: string | undefined): string {
+function resolveExternalRoot(
+  envName: string,
+  globalRoot: string,
+  defaultDirectoryName: string,
+  configuredPath: string | undefined,
+): string {
   const trimmedPath = configuredPath?.trim();
   if (configuredPath !== undefined && !trimmedPath) {
-    throw new Error("PI_HARNESS_WORKTREES_PATH must not be empty");
+    throw new Error(`${envName} must not be empty`);
   }
   const resolvedGlobalRoot = resolve(globalRoot);
-  const resolvedWorktreesRoot =
+  const resolvedRoot =
     trimmedPath === undefined
-      ? resolve(resolvedGlobalRoot, "..", ".pi-harness-worktrees")
+      ? resolve(resolvedGlobalRoot, "..", defaultDirectoryName)
       : resolve(trimmedPath);
 
-  // globalRoot 始终处于 protectedPaths 内；worktreesRoot 必须在外部，避免放松安全边界或阻塞 worktree 写入。
-  if (isPathWithin(resolvedGlobalRoot, resolvedWorktreesRoot)) {
+  // globalRoot 始终处于 protectedPaths 内；外部工作目录必须在外部，避免放松安全边界或阻塞写入。
+  if (isPathWithin(resolvedGlobalRoot, resolvedRoot)) {
     throw new Error(
-      "PI_HARNESS_WORKTREES_PATH must not be equal to or inside the PI Harness global data directory",
+      `${envName} must not be equal to or inside the PI Harness global data directory`,
     );
   }
 
-  const canonicalGlobalRoot = canonicalizePathSync(resolvedGlobalRoot);
-  const canonicalWorktreesRoot = canonicalizePathSync(resolvedWorktreesRoot);
-  if (isPathWithin(canonicalGlobalRoot, canonicalWorktreesRoot)) {
+  const canonicalGlobalRoot = canonicalizePathSync(envName, resolvedGlobalRoot);
+  const canonicalRoot = canonicalizePathSync(envName, resolvedRoot);
+  if (isPathWithin(canonicalGlobalRoot, canonicalRoot)) {
     throw new Error(
-      "PI_HARNESS_WORKTREES_PATH must not resolve to or inside the PI Harness global data directory",
+      `${envName} must not resolve to or inside the PI Harness global data directory`,
     );
   }
 
-  return resolvedWorktreesRoot;
+  return resolvedRoot;
 }
 
 /** 加载 daemon 专用配置，OAuth 密钥不会传递到 Web。 */
@@ -240,11 +247,23 @@ export function loadHarnessConfig(input: NodeJS.ProcessEnv = process.env): Harne
     env.PI_HARNESS_DATABASE_PATH ?? join(homedir(), ".pi-harness", "harness.sqlite");
   const globalRoot = dirname(databasePath);
   const schedulerRoot = join(globalRoot, "scheduler");
-  const worktreesRoot = resolveWorktreesRoot(globalRoot, env.PI_HARNESS_WORKTREES_PATH);
+  const defaultWorkspaceRoot = resolveExternalRoot(
+    "PI_HARNESS_DEFAULT_WORKSPACE_PATH",
+    globalRoot,
+    "default-workspace",
+    env.PI_HARNESS_DEFAULT_WORKSPACE_PATH,
+  );
+  const worktreesRoot = resolveExternalRoot(
+    "PI_HARNESS_WORKTREES_PATH",
+    globalRoot,
+    ".pi-harness-worktrees",
+    env.PI_HARNESS_WORKTREES_PATH,
+  );
   return {
     allowedCommandPrefixesPath: join(globalRoot, "allowed-command-prefixes.json"),
     credentialsPath: join(globalRoot, "credentials.json"),
     databasePath,
+    defaultWorkspaceRoot,
     desktopToken: env.PI_HARNESS_DESKTOP_TOKEN ?? null,
     globalRoot,
     githubOAuth: resolveGitHubOAuth(env, port),

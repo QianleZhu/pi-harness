@@ -76,6 +76,7 @@ import {
   MAX_RUN_ATTACHMENTS,
 } from "../utils/run-input";
 import type { SessionUsageSummary } from "../utils/session-usage";
+import { resolveSelectedWorkspace } from "../utils/workspace-selection";
 import type { ChatAttachmentListItem } from "./chat-attachment-list";
 import { ChatAttachmentList } from "./chat-attachment-list";
 import {
@@ -292,8 +293,7 @@ export const ChatComposer = memo(function ChatComposer({
   );
   const selectedWorkspaceId = useNewChatStore((state) => state.workspaceId);
   const setSelectedWorkspaceId = useNewChatStore((state) => state.setWorkspaceId);
-  const selectedWorkspace =
-    workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? workspaces[0];
+  const selectedWorkspace = resolveSelectedWorkspace(workspaces, selectedWorkspaceId);
   const activeWorkspaceId = workspaceId ?? selectedWorkspace?.id;
   const contextItemsQuery = useQuery(workspaceContextItemsQueryOptions(activeWorkspaceId));
   const contextMenuItems = useMemo(

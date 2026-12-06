@@ -12,6 +12,7 @@ export const WorkspaceVoSchema = Type.Object({
   createdAt: Type.Integer({ minimum: 0 }),
   id: Type.String({ format: "uuid" }),
   isAvailable: Type.Boolean(),
+  isDefault: Type.Boolean(),
   name: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
   rootPath: Type.String({ minLength: 1 }),
   updatedAt: Type.Integer({ minimum: 0 }),

@@ -290,11 +290,13 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   const workspaces = new WorkspaceService(
     database.workspaces,
     config.globalRoot,
+    config.defaultWorkspaceRoot,
     database.appSettings,
     fileOpen,
     config.skillGatewayUrl,
     getRegisteredGlobalSkills,
   );
+  await workspaces.ensureDefaultWorkspace();
   sessions = new SessionService(
     database.sessions,
     database.workspaces,

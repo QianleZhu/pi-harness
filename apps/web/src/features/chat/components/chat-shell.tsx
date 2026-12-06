@@ -40,6 +40,7 @@ import { useNewChatStore } from "../state/new-chat-store";
 import { useWorkspaceInspectorStore } from "../state/workspace-inspector-store";
 import { sessionToChatThread } from "../utils/session-messages";
 import { selectSessionEventCursor } from "../utils/session-snapshot";
+import { resolveSelectedWorkspace } from "../utils/workspace-selection";
 import { ChatNavbar } from "./chat-navbar";
 import { ChatSearchDialog } from "./chat-search-dialog";
 import { ChatRenameDialog, type ChatRenameTarget } from "./chat-shell-dialogs";
@@ -170,7 +171,7 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
   const activeThreadId = isThreadPage ? activePage.thread.id : null;
   const currentWorkspaceId = isThreadPage
     ? activePage.thread.workspaceId
-    : (newChatWorkspaceId ?? workspaces[0]?.id ?? null);
+    : (resolveSelectedWorkspace(workspaces, newChatWorkspaceId)?.id ?? null);
   const isInspectorVisible =
     isThreadPage && (inspectorTurnId !== null || inspectorSubAgent !== null);
 
@@ -186,11 +187,14 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
       const item = CHAT_NAV_ITEMS.find((entry) => entry.id === id);
 
       if (item?.href) {
-        if (item.href === "/new") clearNewChatDraft();
+        if (item.href === "/new") {
+          clearNewChatDraft();
+          setNewChatWorkspaceId(null);
+        }
         router.history.push(basePath + item.href);
       }
     },
-    [basePath, clearNewChatDraft, disableNavigation, router],
+    [basePath, clearNewChatDraft, disableNavigation, router, setNewChatWorkspaceId],
   );
 
   const handleThreadSelect = useCallback(
@@ -214,8 +218,9 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
 
   const handleBackToNewChat = useCallback(() => {
     clearNewChatDraft();
+    setNewChatWorkspaceId(null);
     navigate("/new");
-  }, [clearNewChatDraft, navigate]);
+  }, [clearNewChatDraft, navigate, setNewChatWorkspaceId]);
 
   const handleSearchOpen = useCallback(() => {
     setIsSearchOpen(true);
@@ -308,8 +313,12 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
           ]),
         )
         .then(() => {
+          if (newChatWorkspaceId === workspace.id) {
+            setNewChatWorkspaceId(null);
+          }
           if (activePage.kind === "thread" && activePage.thread.workspaceId === workspace.id) {
             clearNewChatDraft();
+            setNewChatWorkspaceId(null);
             navigate("/new");
           }
         })
@@ -317,7 +326,14 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
           toast.danger(error instanceof Error ? error.message : "移除项目失败");
         });
     },
-    [activePage, clearNewChatDraft, navigate, queryClient],
+    [
+      activePage,
+      clearNewChatDraft,
+      navigate,
+      newChatWorkspaceId,
+      queryClient,
+      setNewChatWorkspaceId,
+    ],
   );
 
   const handleReorderWorkspaces = useCallback(

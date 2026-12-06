@@ -12,10 +12,6 @@ import { collectForkableEvents } from "@pi-harness/agent-runtime/session-fork";
 import type { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
 import type { RunUserInput, UserInputSubmission } from "@pi-harness/agent-runtime/user-input";
 import { BusySubmitBehavior, type QueuedRunInput } from "@pi-harness/agent-runtime/user-input";
-import {
-  ApprovalPolicy,
-  type ApprovalPolicy as ApprovalPolicyValue,
-} from "@pi-harness/policy/approval-policy";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -36,7 +32,6 @@ import {
   SessionRunDispatchStatus,
   updateDispatchQueueItem,
 } from "../../board";
-import { appSettingsQueryOptions } from "../../settings";
 import {
   abortSessionRun,
   abortSubAgent,
@@ -53,7 +48,6 @@ import {
   steerQueuedSessionRunInput,
   steerSessionRun,
   updateQueuedSessionRunInput,
-  updateSessionApprovalPolicy,
   updateSessionModel,
 } from "../api/session-api";
 import {
@@ -66,7 +60,6 @@ import { ChatNavbarActions } from "../components/chat-navbar-actions";
 import { ChatTraceView } from "../components/chat-trace-view";
 import { CommandTasksPopover } from "../components/command-tasks-popover";
 import { ConversationTurnToc } from "../components/conversation-turn-toc";
-import { SessionApprovalPolicyMenu } from "../components/session-approval-policy-menu";
 import { ThreadMessageList, type ThreadMessageListHandle } from "../components/thread-message-list";
 import { ToolApprovalCard } from "../components/tool-approval-card";
 import { UserInputCard } from "../components/user-input-card";
@@ -186,7 +179,6 @@ export function ChatPage({ sessionId }: ChatPageProps) {
   const queryClient = useQueryClient();
   const activeView = useChatPageViewStore((state) => state.activeView);
   const snapshotQuery = useQuery(sessionSnapshotQueryOptions(sessionId));
-  const appSettingsQuery = useQuery(appSettingsQueryOptions());
   const dispatchQueueQuery = useQuery(dispatchQueueQueryOptions({ sessionId }));
   const boardTasksQuery = useQuery(boardTaskListQueryOptions(false));
   const linkedBoardTask = useMemo(
@@ -465,39 +457,6 @@ export function ChatPage({ sessionId }: ChatPageProps) {
         return;
       }
       setAcceptedRun({ runId: accepted.runId, sessionId });
-    },
-  });
-  const approvalPolicyMutation = useMutation({
-    mutationFn: (approvalPolicy: ApprovalPolicyValue | null) =>
-      updateSessionApprovalPolicy(sessionId, approvalPolicy),
-    onError: (error: unknown) => {
-      toast.danger(error instanceof Error ? error.message : "更新会话审批档位失败");
-    },
-    onSuccess: (updatedSession) => {
-      queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.detail(sessionId), (current) =>
-        current
-          ? {
-              ...current,
-              session: {
-                ...current.session,
-                approvalPolicy: updatedSession.approvalPolicy,
-                updatedAt: updatedSession.updatedAt,
-              },
-            }
-          : current,
-      );
-      queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (current) =>
-        current?.map((item) =>
-          item.id === sessionId
-            ? {
-                ...item,
-                approvalPolicy: updatedSession.approvalPolicy,
-                updatedAt: updatedSession.updatedAt,
-              }
-            : item,
-        ),
-      );
-      toast.success("已更新会话审批档位，将在下一次运行时生效");
     },
   });
   const handleUpdateDispatchQueueItem = useCallback(
@@ -941,12 +900,6 @@ export function ChatPage({ sessionId }: ChatPageProps) {
             </Tooltip.Content>
           </Tooltip>
         ) : null}
-        <SessionApprovalPolicyMenu
-          globalPolicy={appSettingsQuery.data?.approvalPolicy ?? ApprovalPolicy.REQUEST_APPROVAL}
-          isDisabled={approvalPolicyMutation.isPending}
-          value={snapshot.session.approvalPolicy}
-          onChange={(policy) => approvalPolicyMutation.mutate(policy)}
-        />
         <CommandTasksPopover commands={snapshot.commands} />
       </ChatNavbarActions>
       <div className="session-scrollbars relative h-[calc(100svh-var(--chat-navbar-height,64px))] overflow-hidden">

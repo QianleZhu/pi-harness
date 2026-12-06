@@ -183,7 +183,6 @@ export const SCHEDULER_MEMORY_CORE_SOURCE_IDS = {
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 export interface BoardRouteSearch {
-  archived?: boolean;
   date?: string;
   q?: string;
   sourceId?: string;
@@ -234,13 +233,8 @@ export function parseBoardSearch(search: Record<string, unknown>): BoardRouteSea
       ? search.workspaceId.trim()
       : undefined;
   const status = isTaskListFilter(search.status) ? search.status : undefined;
-  const archived =
-    search.archived === true || search.archived === "true" || search.archived === "1"
-      ? true
-      : undefined;
 
   return {
-    ...(archived ? { archived } : {}),
     ...(date === undefined ? {} : { date }),
     ...(q === undefined ? {} : { q }),
     ...(sourceId === undefined ? {} : { sourceId }),

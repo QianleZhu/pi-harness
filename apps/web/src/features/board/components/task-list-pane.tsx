@@ -1,12 +1,11 @@
 "use client";
 
 import { EmptyState } from "@agile-avocation/ui-pro/empty-state";
-import { CircleExclamation, Folder, FolderFlows, Play } from "@gravity-ui/icons";
-import { Alert, Button, Chip, ScrollShadow, SearchField, Spinner, Switch } from "@heroui/react";
+import { CircleExclamation, Folder, FolderFlows } from "@gravity-ui/icons";
+import { Button, Chip, ScrollShadow, SearchField, Spinner } from "@heroui/react";
 import { useMemo } from "react";
 import { ToggleButton, ToggleButtonGroup } from "react-aria-components";
 import type { BoardTask } from "../api/board-task-api";
-import type { SlotSnapshot } from "../api/dispatch-queue-api";
 import {
   BOARD_TASK_STATUS_LABELS,
   BoardTaskStatus,
@@ -24,36 +23,26 @@ const FILTER_ITEMS: readonly { id: TaskListFilter; label: string }[] = [
 export interface TaskListPaneProps {
   errorMessage?: string | null;
   filter: TaskListFilter;
-  includeArchived: boolean;
   isLoading: boolean;
-  isResumingQueue: boolean;
   onFilterChange: (filter: TaskListFilter) => void;
-  onIncludeArchivedChange: (includeArchived: boolean) => void;
-  onResumeQueue: () => void;
   onRetryLoad: () => void;
   onSearchQueryChange: (query: string) => void;
   onSelectTask: (taskId: string) => void;
   searchQuery: string;
   selectedTaskId: string | null;
-  slots: SlotSnapshot | null;
   tasks: readonly BoardTask[];
 }
 
 export function TaskListPane({
   errorMessage,
   filter,
-  includeArchived,
   isLoading,
-  isResumingQueue,
   onFilterChange,
-  onIncludeArchivedChange,
-  onResumeQueue,
   onRetryLoad,
   onSearchQueryChange,
   onSelectTask,
   searchQuery,
   selectedTaskId,
-  slots,
   tasks,
 }: TaskListPaneProps) {
   const attentionCount = useMemo(() => tasks.filter(isTaskNeedsAttention).length, [tasks]);
@@ -61,7 +50,7 @@ export function TaskListPane({
   const filteredTasks = useMemo(() => {
     const keyword = searchQuery.trim().toLowerCase();
     return tasks.filter((task) => {
-      if (!includeArchived && task.archivedAt !== null) return false;
+      if (task.archivedAt !== null) return false;
       if (filter === TaskListFilter.ATTENTION && !isTaskNeedsAttention(task)) return false;
       if (
         filter === TaskListFilter.ACTIVE &&
@@ -85,7 +74,7 @@ export function TaskListPane({
       }
       return true;
     });
-  }, [filter, includeArchived, searchQuery, tasks]);
+  }, [filter, searchQuery, tasks]);
 
   return (
     <aside
@@ -106,70 +95,31 @@ export function TaskListPane({
           </SearchField.Group>
         </SearchField>
 
-        <div className="flex items-center justify-between gap-2">
-          <ToggleButtonGroup
-            aria-label="按状态筛选任务"
-            className="flex items-center gap-1"
-            disallowEmptySelection
-            selectedKeys={[filter]}
-            selectionMode="single"
-            onSelectionChange={(keys) => {
-              const [first] = keys;
-              const matched = FILTER_ITEMS.find((item) => item.id === first);
-              if (matched) onFilterChange(matched.id);
-            }}
-          >
-            {FILTER_ITEMS.map((item) => (
-              <ToggleButton
-                className="flex h-7 cursor-[var(--cursor-interactive)] items-center gap-1 rounded-lg px-2.5 text-xs text-muted outline-none hover:bg-default data-[focus-visible]:bg-default data-[selected]:bg-accent-soft data-[selected]:font-medium data-[selected]:text-accent-soft-foreground"
-                id={item.id}
-                key={item.id}
-              >
-                <span>{item.label}</span>
-                {item.id === TaskListFilter.ATTENTION && attentionCount > 0 ? (
-                  <span className="tabular-nums opacity-80">{attentionCount}</span>
-                ) : null}
-              </ToggleButton>
-            ))}
-          </ToggleButtonGroup>
-
-          <Switch
-            aria-label="显示已归档任务"
-            isSelected={includeArchived}
-            size="sm"
-            onChange={onIncludeArchivedChange}
-          >
-            <Switch.Content>
-              <Switch.Control>
-                <Switch.Thumb />
-              </Switch.Control>
-            </Switch.Content>
-            <span className="text-xs text-muted">归档</span>
-          </Switch>
-        </div>
-
-        {slots?.queuePaused ? (
-          <Alert status="warning">
-            <Alert.Indicator />
-            <Alert.Content>
-              <Alert.Title className="text-xs">队列已暂停</Alert.Title>
-              <Alert.Description className="text-xs">
-                检测到 {slots.pausedRestartCount || slots.pausedCount} 条重启前待执行消息。
-              </Alert.Description>
-              <div className="mt-1.5">
-                <Button
-                  isPending={isResumingQueue}
-                  size="sm"
-                  variant="secondary"
-                  onPress={onResumeQueue}
-                >
-                  <Play aria-hidden className="size-3.5" />
-                  全部恢复
-                </Button>
-              </div>
-            </Alert.Content>
-          </Alert>
-        ) : null}
+        <ToggleButtonGroup
+          aria-label="按状态筛选任务"
+          className="flex items-center gap-1"
+          disallowEmptySelection
+          selectedKeys={[filter]}
+          selectionMode="single"
+          onSelectionChange={(keys) => {
+            const [first] = keys;
+            const matched = FILTER_ITEMS.find((item) => item.id === first);
+            if (matched) onFilterChange(matched.id);
+          }}
+        >
+          {FILTER_ITEMS.map((item) => (
+            <ToggleButton
+              className="flex h-7 cursor-[var(--cursor-interactive)] items-center gap-1 rounded-lg px-2.5 text-xs text-muted outline-none hover:bg-default data-[focus-visible]:bg-default data-[selected]:bg-accent-soft data-[selected]:font-medium data-[selected]:text-accent-soft-foreground"
+              id={item.id}
+              key={item.id}
+            >
+              <span>{item.label}</span>
+              {item.id === TaskListFilter.ATTENTION && attentionCount > 0 ? (
+                <span className="tabular-nums opacity-80">{attentionCount}</span>
+              ) : null}
+            </ToggleButton>
+          ))}
+        </ToggleButtonGroup>
       </div>
 
       <ScrollShadow className="min-h-0 flex-1 overscroll-y-contain" orientation="vertical">
@@ -265,9 +215,6 @@ export function TaskListPane({
                           <span className="shrink-0 tabular-nums">
                             · {task.sessions.length} 会话
                           </span>
-                        ) : null}
-                        {task.archivedAt !== null ? (
-                          <span className="shrink-0 text-muted">· 已归档</span>
                         ) : null}
                       </span>
                       <span className="shrink-0 tabular-nums">

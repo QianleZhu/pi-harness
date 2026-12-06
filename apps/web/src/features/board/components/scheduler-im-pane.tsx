@@ -1,9 +1,13 @@
 "use client";
 
-import { ChatMessage as ChatMessagePrimitive, TextShimmer } from "@agile-avocation/ui-pro";
-import { EmptyState } from "@agile-avocation/ui-pro/empty-state";
-import { ArrowShapeTurnUpLeft, ArrowUp, At, ChartLine, Comment, Xmark } from "@gravity-ui/icons";
 import {
+  ChatMessage as ChatMessagePrimitive,
+  TextShimmer,
+} from "@agile-avocation/ui-pro";
+import { EmptyState } from "@agile-avocation/ui-pro/empty-state";
+import { ArrowShapeTurnUpLeft, ArrowUp, At, Xmark } from "@gravity-ui/icons";
+import {
+  Avatar,
   Button,
   Chip,
   Popover,
@@ -17,8 +21,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { AssistantMarkdown } from "../../../components/ai/assistant-markdown";
 import type { BoardTask } from "../api/board-task-api";
 import type { SchedulerMessage } from "../api/scheduler-api";
-import { BOARD_TASK_STATUS_LABELS, SchedulerMessageRole } from "../constants/board-task";
-import { formatClockTime, formatDateDivider, getBoardTaskStatusColor } from "../utils/board-format";
+import {
+  BOARD_TASK_STATUS_LABELS,
+  SchedulerMessageRole,
+} from "../constants/board-task";
+import {
+  formatClockTime,
+  formatDateDivider,
+  getBoardTaskStatusColor,
+} from "../utils/board-format";
 import { SchedulerImCard } from "./scheduler-im-card";
 
 export interface SchedulerImPaneProps {
@@ -33,7 +44,6 @@ export interface SchedulerImPaneProps {
   onDismissCard: (messageId: string) => Promise<void>;
   onLoadMore: () => void;
   onOpenTask: (taskId: string) => void;
-  onOpenTodayTrace: () => void;
   onReopenTask: (taskId: string, prompt: string) => Promise<void>;
   onResumeQueue: () => Promise<void>;
   onRetryTask: (taskId: string) => Promise<void>;
@@ -57,7 +67,6 @@ export function SchedulerImPane({
   onDismissCard,
   onLoadMore,
   onOpenTask,
-  onOpenTodayTrace,
   onReopenTask,
   onResumeQueue,
   onRetryTask,
@@ -78,19 +87,28 @@ export function SchedulerImPane({
     () => new Map(messages.map((message) => [message.id, message])),
     [messages],
   );
-  const taskById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
-  const activeTasks = useMemo(() => tasks.filter((task) => task.archivedAt === null), [tasks]);
+  const taskById = useMemo(
+    () => new Map(tasks.map((task) => [task.id, task])),
+    [tasks],
+  );
+  const activeTasks = useMemo(
+    () => tasks.filter((task) => task.archivedAt === null),
+    [tasks],
+  );
 
   const lastSeq = messages.at(-1)?.seq ?? null;
 
   useEffect(() => {
     if (lastSeq === null) return;
     const isInitialLoad = prevLastSeqRef.current === null;
-    const hasNewTail = prevLastSeqRef.current !== null && lastSeq > prevLastSeqRef.current;
+    const hasNewTail =
+      prevLastSeqRef.current !== null && lastSeq > prevLastSeqRef.current;
     prevLastSeqRef.current = lastSeq;
     if (isInitialLoad || (hasNewTail && shouldStickBottomRef.current)) {
       requestAnimationFrame(() => {
-        bottomSentinelRef.current?.scrollIntoView({ behavior: isInitialLoad ? "auto" : "smooth" });
+        bottomSentinelRef.current?.scrollIntoView({
+          behavior: isInitialLoad ? "auto" : "smooth",
+        });
       });
     }
   }, [lastSeq]);
@@ -106,13 +124,16 @@ export function SchedulerImPane({
   const handleScroll = () => {
     const node = scrollRef.current;
     if (!node) return;
-    const distanceFromBottom = node.scrollHeight - node.scrollTop - node.clientHeight;
+    const distanceFromBottom =
+      node.scrollHeight - node.scrollTop - node.clientHeight;
     shouldStickBottomRef.current = distanceFromBottom < 120;
   };
 
   const toggleMentionTask = (taskId: string) => {
     setMentionedTaskIds((current) =>
-      current.includes(taskId) ? current.filter((id) => id !== taskId) : [...current, taskId],
+      current.includes(taskId)
+        ? current.filter((id) => id !== taskId)
+        : [...current, taskId],
     );
   };
 
@@ -137,68 +158,68 @@ export function SchedulerImPane({
   };
 
   return (
-    <section aria-label="调度对话" className="flex h-full min-h-0 flex-col bg-background">
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-separator/70 px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex min-w-0 flex-col">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-sm font-semibold text-foreground">{assistantName}</h2>
-              {isTyping ? (
-                <TextShimmer className="text-xs leading-none">正在处理…</TextShimmer>
-              ) : (
-                <span className="text-xs text-muted">随时可输入，支持并发调度多个任务</span>
-              )}
-            </div>
-          </div>
-        </div>
-        <Button size="sm" variant="ghost" onPress={onOpenTodayTrace}>
-          <ChartLine aria-hidden className="size-3.5" />
-          <span className="hidden sm:inline">今日 Trace</span>
-        </Button>
-      </header>
-
+    <section
+      aria-label="调度对话"
+      className="flex h-full min-h-0 flex-col bg-background"
+    >
       <ScrollShadow
         className="min-h-0 flex-1 overscroll-y-contain"
         orientation="vertical"
         ref={scrollRef}
         onScroll={handleScroll}
       >
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3 px-4 py-4">
+        <div
+          className={`mx-auto flex w-full max-w-[760px] flex-col gap-3 px-4 py-4 ${
+            !isLoading && messages.length === 0
+              ? "min-h-full justify-center"
+              : ""
+          }`}
+        >
           {hasMoreMessages ? (
             <div className="flex justify-center">
-              <Button isPending={isFetchingMore} size="sm" variant="tertiary" onPress={onLoadMore}>
+              <Button
+                isPending={isFetchingMore}
+                size="sm"
+                variant="tertiary"
+                onPress={onLoadMore}
+              >
                 加载更早消息
               </Button>
             </div>
           ) : null}
 
           {isLoading ? (
-            <div className="flex h-48 items-center justify-center">
+            <div className="flex min-h-full flex-1 items-center justify-center">
               <Spinner />
             </div>
           ) : messages.length === 0 ? (
-            <div className="py-12">
+            <div className="flex flex-1 items-center justify-center py-8">
               <EmptyState size="sm">
-                <EmptyState.Media variant="icon">
-                  <Comment aria-hidden className="text-muted" />
+                <EmptyState.Media>
+                  <Avatar className="size-12" size="lg">
+                    <Avatar.Image
+                      alt="PI Harness"
+                      src="/images/pi-harness-logo.png"
+                    />
+                    <Avatar.Fallback>PI</Avatar.Fallback>
+                  </Avatar>
                 </EmptyState.Media>
                 <EmptyState.Header>
                   <EmptyState.Title>开始与{assistantName}对话</EmptyState.Title>
-                  <EmptyState.Description>
-                    告诉我你想推进的事情、想并行处理的仓库任务，或者直接询问当前任务进度。
-                  </EmptyState.Description>
                 </EmptyState.Header>
               </EmptyState>
             </div>
           ) : (
             messages.map((message, index) => {
               const previous = index > 0 ? messages[index - 1] : null;
-              const showDateDivider = !previous || previous.localDate !== message.localDate;
+              const showDateDivider =
+                !previous || previous.localDate !== message.localDate;
               const quotedMessage = message.replyToMessageId
                 ? messageById.get(message.replyToMessageId)
                 : null;
               const isSystemCardOnly =
-                message.role === SchedulerMessageRole.SYSTEM && message.cardKind !== null;
+                message.role === SchedulerMessageRole.SYSTEM &&
+                message.cardKind !== null;
 
               return (
                 <div className="flex flex-col gap-2" key={message.id}>
@@ -219,7 +240,9 @@ export function SchedulerImPane({
                           <ChatMessagePrimitive.Content className="flex flex-col gap-1.5">
                             {quotedMessage ? (
                               <div className="rounded-lg bg-surface/60 px-2.5 py-1 text-xs text-muted">
-                                <span className="line-clamp-2">{quotedMessage.text}</span>
+                                <span className="line-clamp-2">
+                                  {quotedMessage.text}
+                                </span>
                               </div>
                             ) : null}
                             {message.mentionedTaskIds.length > 0 ? (
@@ -247,7 +270,9 @@ export function SchedulerImPane({
                         </ChatMessagePrimitive.Bubble>
                       </ChatMessagePrimitive.User>
                       <div className="flex items-center gap-1 pr-1 text-[11px] text-muted opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                        <span className="tabular-nums">{formatClockTime(message.createdAt)}</span>
+                        <span className="tabular-nums">
+                          {formatClockTime(message.createdAt)}
+                        </span>
                         <Tooltip delay={0}>
                           <Button
                             isIconOnly
@@ -257,7 +282,10 @@ export function SchedulerImPane({
                             variant="ghost"
                             onPress={() => setReplyTo(message)}
                           >
-                            <ArrowShapeTurnUpLeft aria-hidden className="size-3.5" />
+                            <ArrowShapeTurnUpLeft
+                              aria-hidden
+                              className="size-3.5"
+                            />
                           </Button>
                           <Tooltip.Content>引用回复</Tooltip.Content>
                         </Tooltip>
@@ -285,11 +313,15 @@ export function SchedulerImPane({
                           <ChatMessagePrimitive.Content className="flex flex-col gap-2">
                             {quotedMessage ? (
                               <div className="border-l-2 border-separator pl-2.5 text-xs text-muted">
-                                <span className="line-clamp-2">{quotedMessage.text}</span>
+                                <span className="line-clamp-2">
+                                  {quotedMessage.text}
+                                </span>
                               </div>
                             ) : null}
                             {message.text.trim().length > 0 ? (
-                              <AssistantMarkdown>{message.text}</AssistantMarkdown>
+                              <AssistantMarkdown>
+                                {message.text}
+                              </AssistantMarkdown>
                             ) : null}
                             {message.cardKind ? (
                               <SchedulerImCard
@@ -306,7 +338,9 @@ export function SchedulerImPane({
                         </ChatMessagePrimitive.Body>
                       </ChatMessagePrimitive.Assistant>
                       <div className="flex items-center gap-1 pl-1 text-[11px] text-muted opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                        <span className="tabular-nums">{formatClockTime(message.createdAt)}</span>
+                        <span className="tabular-nums">
+                          {formatClockTime(message.createdAt)}
+                        </span>
                         <Tooltip delay={0}>
                           <Button
                             isIconOnly
@@ -316,7 +350,10 @@ export function SchedulerImPane({
                             variant="ghost"
                             onPress={() => setReplyTo(message)}
                           >
-                            <ArrowShapeTurnUpLeft aria-hidden className="size-3.5" />
+                            <ArrowShapeTurnUpLeft
+                              aria-hidden
+                              className="size-3.5"
+                            />
                           </Button>
                           <Tooltip.Content>引用回复</Tooltip.Content>
                         </Tooltip>
@@ -330,7 +367,9 @@ export function SchedulerImPane({
 
           {isTyping ? (
             <div className="py-1 pl-1">
-              <TextShimmer className="text-sm">{assistantName}正在处理…</TextShimmer>
+              <TextShimmer className="text-sm">
+                {assistantName}正在处理…
+              </TextShimmer>
             </div>
           ) : null}
           <div ref={bottomSentinelRef} />
@@ -342,7 +381,9 @@ export function SchedulerImPane({
           <div className="flex flex-col gap-2 rounded-3xl bg-field p-3 shadow-field">
             {replyTo ? (
               <div className="flex items-center justify-between gap-2 rounded-xl bg-surface px-3 py-1.5 text-xs text-muted">
-                <span className="line-clamp-1 min-w-0 flex-1">引用：{replyTo.text}</span>
+                <span className="line-clamp-1 min-w-0 flex-1">
+                  引用：{replyTo.text}
+                </span>
                 <Button
                   isIconOnly
                   aria-label="取消引用"
@@ -395,7 +436,11 @@ export function SchedulerImPane({
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                if (
+                  event.key === "Enter" &&
+                  !event.shiftKey &&
+                  !event.nativeEvent.isComposing
+                ) {
                   event.preventDefault();
                   handleSubmit();
                 }
@@ -408,18 +453,25 @@ export function SchedulerImPane({
                   <At aria-hidden className="size-4" />
                   关联任务
                 </Button>
-                <Popover.Content className="w-72 max-w-[calc(100vw-2rem)]" placement="top start">
+                <Popover.Content
+                  className="w-72 max-w-[calc(100vw-2rem)]"
+                  placement="top start"
+                >
                   <Popover.Dialog className="p-2">
                     <Popover.Heading className="px-2 py-1 text-xs font-medium text-muted">
                       选择要提及的任务
                     </Popover.Heading>
                     {activeTasks.length === 0 ? (
-                      <p className="px-2 py-3 text-xs text-muted">暂无进行中任务</p>
+                      <p className="px-2 py-3 text-xs text-muted">
+                        暂无进行中任务
+                      </p>
                     ) : (
                       <ScrollShadow className="max-h-56" orientation="vertical">
                         <ul className="flex flex-col gap-0.5">
                           {activeTasks.map((task) => {
-                            const isSelected = mentionedTaskIds.includes(task.id);
+                            const isSelected = mentionedTaskIds.includes(
+                              task.id,
+                            );
                             return (
                               <li key={task.id}>
                                 <Button
@@ -433,7 +485,9 @@ export function SchedulerImPane({
                                     setIsMentionOpen(false);
                                   }}
                                 >
-                                  <span className="truncate text-xs">{task.title}</span>
+                                  <span className="truncate text-xs">
+                                    {task.title}
+                                  </span>
                                   <Chip
                                     className="h-4 min-h-4 shrink-0 px-1 text-[10px]"
                                     color={getBoardTaskStatusColor(task.status)}

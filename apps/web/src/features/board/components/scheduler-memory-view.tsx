@@ -2,12 +2,12 @@
 
 import { EmptyState } from "@agile-avocation/ui-pro/empty-state";
 import {
+  ArrowRotateLeft,
   ArrowRotateRight,
   BookOpen,
   Calendar,
   CircleExclamation,
   FileText,
-  Lock,
   Person,
   Plus,
   TrashBin,
@@ -16,7 +16,6 @@ import {
   Alert,
   AlertDialog,
   Button,
-  Chip,
   Form,
   Input,
   Label,
@@ -25,7 +24,6 @@ import {
   SearchField,
   Skeleton,
   Spinner,
-  Tabs,
   TextArea,
   TextField,
   Tooltip,
@@ -35,8 +33,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useState } from "react";
 import { ToggleButton, ToggleButtonGroup } from "react-aria-components";
 import { ApiRequestError } from "../../../api/request";
-import { AssistantMarkdown } from "../../../components/ai/assistant-markdown";
-import { formatChatTimestamp } from "../../../shared/utils/format-chat-timestamp";
 import {
   deleteSchedulerMemoryFile,
   type SchedulerJournalEntrySummary,
@@ -48,11 +44,9 @@ import {
   schedulerMemoryOverviewQueryOptions,
   schedulerQueryKeys,
 } from "../api/scheduler-queries";
-import {
-  SCHEDULER_MEMORY_CORE_SOURCE_IDS,
-  SCHEDULER_MEMORY_STATUS_LABELS,
-} from "../constants/board-task";
-import { getSchedulerMemoryStatusColor } from "../utils/board-format";
+import { SCHEDULER_MEMORY_CORE_SOURCE_IDS } from "../constants/board-task";
+import { parseFrontmatterDocument, rebuildFrontmatterDocument } from "../utils/markdown-tiptap";
+import { MemoryMarkdownEditor } from "./memory-markdown-editor";
 
 const MemoryCategoryFilter = {
   ALL: "all",
@@ -69,11 +63,39 @@ const MEMORY_FILTER_ITEMS: readonly { id: MemoryCategoryFilter; label: string }[
   { id: MemoryCategoryFilter.JOURNAL, label: "按日流水" },
 ];
 
-const EditorTab = {
-  EDIT: "edit",
-  PREVIEW: "preview",
-} as const;
-type EditorTab = (typeof EditorTab)[keyof typeof EditorTab];
+function resolveDocumentHeading(
+  sourceId: string,
+  overview:
+    | {
+        journal: { entries: readonly SchedulerJournalEntrySummary[] };
+        memories: readonly { sourceId: string; title: string }[];
+        soul: { name: string | null; sourceId: string };
+      }
+    | undefined,
+): { category: string; title: string } {
+  if (sourceId === SCHEDULER_MEMORY_CORE_SOURCE_IDS.SOUL) {
+    return {
+      category: "核心文件",
+      title: overview?.soul.name ? `调度助理设定 · ${overview.soul.name}` : "调度助理设定",
+    };
+  }
+  if (sourceId === SCHEDULER_MEMORY_CORE_SOURCE_IDS.USER_PROFILE) {
+    return { category: "核心文件", title: "用户画像档案" };
+  }
+  if (sourceId === SCHEDULER_MEMORY_CORE_SOURCE_IDS.INDEX) {
+    return { category: "核心文件", title: "记忆索引目录" };
+  }
+  const topic = overview?.memories.find((item) => item.sourceId === sourceId);
+  if (topic) {
+    return { category: "主题记忆", title: topic.title };
+  }
+  const journal = overview?.journal.entries.find((item) => item.sourceId === sourceId);
+  if (journal) {
+    return { category: "按日流水", title: journal.title };
+  }
+  const fallback = sourceId.split("/").pop()?.replace(/\.md$/i, "") ?? sourceId;
+  return { category: "记忆文档", title: fallback };
+}
 
 function isMemoryConflictError(error: unknown): boolean {
   return (
@@ -111,9 +133,10 @@ export function SchedulerMemoryView({
   const [journalCursor, setJournalCursor] = useState<string | undefined>(undefined);
   const [isLoadingMoreJournal, setIsLoadingMoreJournal] = useState(false);
 
-  const [editorTab, setEditorTab] = useState<EditorTab>(EditorTab.PREVIEW);
   const [draftContent, setDraftContent] = useState("");
   const [loadedRevision, setLoadedRevision] = useState<string | null>(null);
+  const [isDirty, setIsDirty] = useState(false);
+  const [editorResetCount, setEditorResetCount] = useState(0);
   const [saveConflictMessage, setSaveConflictMessage] = useState<string | null>(null);
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -139,10 +162,13 @@ export function SchedulerMemoryView({
 
   useEffect(() => {
     if (!activeDoc) return;
-    if (loadedRevision !== `${activeDoc.sourceId}:${activeDoc.revision}`) {
+    const revisionKey = `${activeDoc.sourceId}:${activeDoc.revision}`;
+    if (loadedRevision !== revisionKey) {
       setDraftContent(activeDoc.content);
-      setLoadedRevision(`${activeDoc.sourceId}:${activeDoc.revision}`);
+      setLoadedRevision(revisionKey);
+      setIsDirty(false);
       setSaveConflictMessage(null);
+      setEditorResetCount((count) => count + 1);
     }
   }, [activeDoc, loadedRevision]);
 
@@ -177,6 +203,7 @@ export function SchedulerMemoryView({
       queryClient.setQueryData(schedulerQueryKeys.memoryFile(saved.sourceId), saved);
       setDraftContent(saved.content);
       setLoadedRevision(`${saved.sourceId}:${saved.revision}`);
+      setIsDirty(false);
       setSaveConflictMessage(null);
       void queryClient.invalidateQueries({ queryKey: schedulerQueryKeys.memoryOverview() });
       toast.success("已保存");
@@ -199,7 +226,6 @@ export function SchedulerMemoryView({
       setNewTopicSlug("");
       setNewTopicContent("");
       onSelectSourceId(saved.sourceId);
-      setEditorTab(EditorTab.PREVIEW);
       toast.success("已创建主题记忆");
     },
     onError: (error: unknown) => {
@@ -235,21 +261,18 @@ export function SchedulerMemoryView({
     if (!overview) return [];
     const items = [
       {
-        badge: overview.soul.initialized ? "已初始化" : "默认模板",
         icon: <Person aria-hidden className="size-4 text-muted" />,
         name: overview.soul.name ? `SOUL.md · ${overview.soul.name}` : "SOUL.md",
         sourceId: overview.soul.sourceId,
         summary: overview.soul.summary || "调度助理身份与行事风格设定",
       },
       {
-        badge: "核心档案",
         icon: <FileText aria-hidden className="size-4 text-muted" />,
         name: "memory/user-profile.md",
         sourceId: overview.userProfile?.sourceId ?? SCHEDULER_MEMORY_CORE_SOURCE_IDS.USER_PROFILE,
         summary: overview.userProfile?.summary || "用户偏好与协作习惯档案",
       },
       {
-        badge: "索引目录",
         icon: <BookOpen aria-hidden className="size-4 text-muted" />,
         name: "memory/_index.md",
         sourceId: overview.index?.sourceId ?? SCHEDULER_MEMORY_CORE_SOURCE_IDS.INDEX,
@@ -277,15 +300,34 @@ export function SchedulerMemoryView({
     );
   }, [allJournalEntries, keyword]);
 
-  const isDirty = activeDoc !== undefined && draftContent !== activeDoc.content;
   const normalizedSlugPreview = normalizeTopicSourceId(newTopicSlug);
+  const parsedDoc = useMemo(() => parseFrontmatterDocument(draftContent), [draftContent]);
+  const initialParsedDoc = useMemo(
+    () => parseFrontmatterDocument(activeDoc?.content ?? ""),
+    [activeDoc?.content],
+  );
+  const docHeading = useMemo(
+    () => resolveDocumentHeading(activeSourceId, overview),
+    [activeSourceId, overview],
+  );
+
+  const triggerSave = () => {
+    if (!activeDoc || !isDirty || saveConflictMessage !== null || saveMutation.isPending) return;
+    saveMutation.mutate({
+      content: draftContent,
+      expectedRevision: activeDoc.revision,
+      sourceId: activeDoc.sourceId,
+    });
+  };
 
   const handleRefreshConflict = async () => {
     const refreshed = await fileQuery.refetch();
     if (refreshed.data) {
       setDraftContent(refreshed.data.content);
       setLoadedRevision(`${refreshed.data.sourceId}:${refreshed.data.revision}`);
+      setIsDirty(false);
       setSaveConflictMessage(null);
+      setEditorResetCount((count) => count + 1);
       toast.success("已刷新为最新内容");
     }
   };
@@ -293,7 +335,7 @@ export function SchedulerMemoryView({
   return (
     <section aria-label="调度记忆" className="flex h-full min-h-0 flex-col bg-background">
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row">
-        <aside className="flex h-full min-h-0 w-full flex-col border-b border-separator/70 md:w-[360px] md:shrink-0 md:border-r md:border-b-0 lg:w-[400px]">
+        <aside className="flex h-full min-h-0 w-full flex-col border-b border-separator/70 bg-background md:w-[330px] md:shrink-0 md:border-r md:border-b-0 lg:w-[360px]">
           <div className="flex shrink-0 flex-col gap-3 border-b border-separator/70 p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
@@ -386,9 +428,7 @@ export function SchedulerMemoryView({
                 {(filter === MemoryCategoryFilter.ALL || filter === MemoryCategoryFilter.CORE) &&
                 coreEntries.length > 0 ? (
                   <section>
-                    <h3 className="mb-1.5 px-2 text-xs font-medium text-muted">
-                      核心文件（受保护）
-                    </h3>
+                    <h3 className="mb-1.5 px-2 text-xs font-medium text-muted">核心文件</h3>
                     <ul className="flex flex-col gap-1">
                       {coreEntries.map((item) => {
                         const isSelected = activeSourceId === item.sourceId;
@@ -406,23 +446,13 @@ export function SchedulerMemoryView({
                                 {item.icon}
                               </span>
                               <span className="min-w-0 flex-1">
-                                <span className="flex items-center gap-1.5">
-                                  <span className="truncate text-sm font-medium text-foreground">
-                                    {item.name}
-                                  </span>
-                                  <Chip
-                                    className="h-4 min-h-4 shrink-0 px-1.5 text-[10px]"
-                                    size="sm"
-                                    variant="soft"
-                                  >
-                                    {item.badge}
-                                  </Chip>
+                                <span className="block truncate text-sm font-medium text-foreground">
+                                  {item.name}
                                 </span>
                                 <span className="mt-0.5 line-clamp-1 block text-xs text-muted">
                                   {item.summary}
                                 </span>
                               </span>
-                              <Lock aria-hidden className="size-3.5 shrink-0 text-muted" />
                             </Button>
                           </li>
                         );
@@ -461,18 +491,8 @@ export function SchedulerMemoryView({
                                   <FileText aria-hidden className="size-4 text-muted" />
                                 </span>
                                 <span className="min-w-0 flex-1">
-                                  <span className="flex items-center gap-1.5">
-                                    <span className="truncate text-sm font-medium text-foreground">
-                                      {item.title}
-                                    </span>
-                                    <Chip
-                                      className="h-4 min-h-4 shrink-0 px-1.5 text-[10px]"
-                                      color={getSchedulerMemoryStatusColor(item.status)}
-                                      size="sm"
-                                      variant="soft"
-                                    >
-                                      {SCHEDULER_MEMORY_STATUS_LABELS[item.status]}
-                                    </Chip>
+                                  <span className="block truncate text-sm font-medium text-foreground">
+                                    {item.title}
                                   </span>
                                   <span className="mt-0.5 line-clamp-1 block text-xs text-muted">
                                     {item.summary || item.sourceId}
@@ -550,7 +570,7 @@ export function SchedulerMemoryView({
           </ScrollShadow>
         </aside>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-secondary/35">
           {fileQuery.isPending ? (
             <div className="flex flex-1 items-center justify-center">
               <Spinner />
@@ -574,67 +594,42 @@ export function SchedulerMemoryView({
             </div>
           ) : activeDoc ? (
             <>
-              <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator/70 px-4 py-2.5">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="truncate font-mono text-sm font-medium text-foreground">
-                    {activeDoc.sourceId}
+              <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-separator/60 bg-background/80 px-5 py-2.5 backdrop-blur-sm">
+                <div className="flex min-w-0 items-center gap-2 text-xs text-muted">
+                  <span className="shrink-0">{docHeading.category}</span>
+                  <span aria-hidden className="opacity-50">
+                    /
                   </span>
-                  {activeDoc.isProtected ? (
-                    <Chip className="h-5 min-h-5 px-1.5 text-[11px]" size="sm" variant="soft">
-                      <Lock aria-hidden className="size-3" />
-                      受保护
-                    </Chip>
-                  ) : null}
-                  <span className="font-mono text-[11px] text-muted tabular-nums">
-                    rev {activeDoc.revision.slice(0, 8)}
-                  </span>
-                  <span className="text-xs text-muted">
-                    更新于 {formatChatTimestamp(new Date(activeDoc.updatedAt).toISOString())}
-                  </span>
+                  <span className="truncate font-mono text-foreground">{activeDoc.sourceId}</span>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  <Tabs
-                    key={editorTab}
-                    selectedKey={editorTab}
-                    variant="primary"
-                    onSelectionChange={(key) => {
-                      if (key === EditorTab.PREVIEW || key === EditorTab.EDIT) {
-                        setEditorTab(key);
-                      }
-                    }}
-                  >
-                    <Tabs.ListContainer>
-                      <Tabs.List aria-label="记忆文件视图" className="p-0.5">
-                        <Tabs.Tab className="h-7 px-2.5 text-xs" id={EditorTab.PREVIEW}>
-                          预览
-                          <Tabs.Indicator />
-                        </Tabs.Tab>
-                        <Tabs.Tab className="h-7 px-2.5 text-xs" id={EditorTab.EDIT}>
-                          编辑
-                          <Tabs.Indicator />
-                        </Tabs.Tab>
-                      </Tabs.List>
-                    </Tabs.ListContainer>
-                  </Tabs>
-
-                  {editorTab === EditorTab.EDIT ? (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {isDirty ? (
                     <Button
-                      isDisabled={!isDirty || saveConflictMessage !== null}
-                      isPending={saveMutation.isPending}
+                      isDisabled={saveMutation.isPending}
                       size="sm"
-                      variant="primary"
-                      onPress={() =>
-                        saveMutation.mutate({
-                          content: draftContent,
-                          expectedRevision: activeDoc.revision,
-                          sourceId: activeDoc.sourceId,
-                        })
-                      }
+                      variant="ghost"
+                      onPress={() => {
+                        setDraftContent(activeDoc.content);
+                        setIsDirty(false);
+                        setSaveConflictMessage(null);
+                        setEditorResetCount((count) => count + 1);
+                      }}
                     >
-                      保存
+                      <ArrowRotateLeft aria-hidden className="size-3.5" />
+                      还原
                     </Button>
                   ) : null}
+
+                  <Button
+                    isDisabled={!isDirty || saveConflictMessage !== null}
+                    isPending={saveMutation.isPending}
+                    size="sm"
+                    variant="primary"
+                    onPress={triggerSave}
+                  >
+                    保存
+                  </Button>
 
                   {!activeDoc.isProtected ? (
                     <Tooltip delay={0}>
@@ -662,7 +657,7 @@ export function SchedulerMemoryView({
               </header>
 
               {saveConflictMessage ? (
-                <div className="shrink-0 px-4 pt-3">
+                <div className="mx-auto w-full max-w-[820px] shrink-0 px-5 pt-4">
                   <Alert status="warning">
                     <Alert.Indicator />
                     <Alert.Content>
@@ -686,30 +681,62 @@ export function SchedulerMemoryView({
                 </div>
               ) : null}
 
-              {editorTab === EditorTab.PREVIEW ? (
-                <ScrollShadow
-                  className="min-h-0 flex-1 overscroll-y-contain"
-                  orientation="vertical"
-                >
-                  <div className="mx-auto w-full max-w-[760px] px-6 py-5">
-                    {activeDoc.content.trim().length > 0 ? (
-                      <AssistantMarkdown>{activeDoc.content}</AssistantMarkdown>
-                    ) : (
-                      <p className="text-sm text-muted">文件当前为空，可切换到“编辑”写入内容。</p>
-                    )}
+              <ScrollShadow className="min-h-0 flex-1 overscroll-y-contain" orientation="vertical">
+                <div className="mx-auto flex min-h-full w-full max-w-[820px] flex-col px-4 py-6 sm:px-8 sm:py-8">
+                  <div className="flex flex-1 flex-col rounded-2xl border border-separator/70 bg-surface px-6 py-6 sm:px-10 sm:py-8">
+                    <div className="mb-4 flex flex-col gap-1.5">
+                      <h1 className="text-xl font-semibold tracking-tight text-foreground">
+                        {docHeading.title}
+                      </h1>
+
+                      {parsedDoc.hasFrontmatter ? (
+                        <Input
+                          aria-label="文档简介"
+                          className="h-auto border-0! bg-transparent! px-0! py-0.5! text-sm text-muted shadow-none! placeholder:text-muted/60"
+                          placeholder="添加一句简介，帮助调度助理理解这份记忆的用途…"
+                          value={parsedDoc.description ?? ""}
+                          onChange={(event) => {
+                            setDraftContent(
+                              rebuildFrontmatterDocument(
+                                parsedDoc,
+                                event.target.value,
+                                parsedDoc.body,
+                              ),
+                            );
+                            setIsDirty(true);
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              (event.metaKey || event.ctrlKey) &&
+                              event.key.toLowerCase() === "s"
+                            ) {
+                              event.preventDefault();
+                              triggerSave();
+                            }
+                          }}
+                        />
+                      ) : null}
+                    </div>
+
+                    <MemoryMarkdownEditor
+                      initialMarkdown={initialParsedDoc.body}
+                      key={`${activeDoc.sourceId}:${activeDoc.revision}:${editorResetCount}`}
+                      onChangeMarkdown={(nextBody) => {
+                        setDraftContent((current) => {
+                          const latestParsed = parseFrontmatterDocument(current);
+                          return rebuildFrontmatterDocument(
+                            latestParsed,
+                            latestParsed.description,
+                            nextBody,
+                          );
+                        });
+                        setIsDirty(true);
+                      }}
+                      onSaveShortcut={triggerSave}
+                    />
                   </div>
-                </ScrollShadow>
-              ) : (
-                <div className="flex min-h-0 flex-1 flex-col p-4">
-                  <TextArea
-                    aria-label={`编辑 ${activeDoc.sourceId}`}
-                    className="h-full min-h-[260px] w-full flex-1 resize-none font-mono text-xs leading-6"
-                    value={draftContent}
-                    variant="secondary"
-                    onChange={(event) => setDraftContent(event.target.value)}
-                  />
                 </div>
-              )}
+              </ScrollShadow>
             </>
           ) : null}
         </div>

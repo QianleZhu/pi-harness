@@ -165,6 +165,7 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
     () => resolveChatActivePage(pathname, basePath, threads),
     [pathname, basePath, threads],
   );
+  const isBoardPage = activePage.kind === "board";
   const isThreadPage = activePage.kind === "thread";
   const activeThreadId = isThreadPage ? activePage.thread.id : null;
   const currentWorkspaceId = isThreadPage
@@ -210,6 +211,11 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
     },
     [closeInspector],
   );
+
+  const handleBackToNewChat = useCallback(() => {
+    clearNewChatDraft();
+    navigate("/new");
+  }, [clearNewChatDraft, navigate]);
 
   const handleSearchOpen = useCallback(() => {
     setIsSearchOpen(true);
@@ -367,7 +373,7 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
   }, [activeThreadId, closeInspector]);
 
   useEffect(() => {
-    if (disableNavigation) return;
+    if (disableNavigation || isBoardPage) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -382,7 +388,7 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
     window.addEventListener("keydown", handleKeyDown);
 
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [disableNavigation]);
+  }, [disableNavigation, isBoardPage]);
 
   return (
     <AppLayout
@@ -418,36 +424,42 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
       resizableAutoSaveId="chat-layout"
       scrollMode="content"
       sidebarCollapsible="offcanvas"
+      {...(isBoardPage ? { toggleShortcut: false } : {})}
       onAsideOpenChange={handleInspectorOpenChange}
       navbar={
         <ChatNavbar
           pageKind={activePage.kind}
           {...(activePage.kind === "thread" ? { sessionTitle: activePage.thread.title } : {})}
-          onSearch={disableNavigation ? undefined : handleSearchOpen}
+          onBackToNewChat={disableNavigation ? undefined : handleBackToNewChat}
+          onSearch={disableNavigation || isBoardPage ? undefined : handleSearchOpen}
         />
       }
-      sidebar={
-        <ChatSidebar
-          basePath={basePath}
-          boardAttentionCount={boardAttentionCount}
-          disableNavigation={disableNavigation}
-          isAddingWorkspace={addWorkspaceMutation.isPending}
-          isPending={sessionsQuery.isPending || workspacesQuery.isPending}
-          onAddWorkspace={handleAddWorkspace}
-          onArchive={handleArchive}
-          onNewThread={handleNewThread}
-          onRename={handleRenameThread}
-          onRemoveWorkspace={handleRemoveWorkspace}
-          onReorderWorkspaces={handleReorderWorkspaces}
-          onRenameWorkspace={handleEditWorkspace}
-          onRevealWorkspace={handleRevealWorkspace}
-          onSettings={handleSettingsOpen}
-          pathname={pathname || "/new"}
-          threads={threads}
-          workspaces={workspaces}
-          onAction={handleNavAction}
-        />
-      }
+      {...(isBoardPage
+        ? {}
+        : {
+            sidebar: (
+              <ChatSidebar
+                basePath={basePath}
+                boardAttentionCount={boardAttentionCount}
+                disableNavigation={disableNavigation}
+                isAddingWorkspace={addWorkspaceMutation.isPending}
+                isPending={sessionsQuery.isPending || workspacesQuery.isPending}
+                onAddWorkspace={handleAddWorkspace}
+                onArchive={handleArchive}
+                onNewThread={handleNewThread}
+                onRename={handleRenameThread}
+                onRemoveWorkspace={handleRemoveWorkspace}
+                onReorderWorkspaces={handleReorderWorkspaces}
+                onRenameWorkspace={handleEditWorkspace}
+                onRevealWorkspace={handleRevealWorkspace}
+                onSettings={handleSettingsOpen}
+                pathname={pathname || "/new"}
+                threads={threads}
+                workspaces={workspaces}
+                onAction={handleNavAction}
+              />
+            ),
+          })}
     >
       {sessionsQuery.data?.map((session) =>
         session.isRunning && session.id !== activeThreadId ? (

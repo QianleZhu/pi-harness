@@ -2,7 +2,6 @@
 
 import { EmptyState } from "@agile-avocation/ui-pro/empty-state";
 import {
-  Archive,
   ArrowLeft,
   ArrowUpRightFromSquare,
   Check,
@@ -24,27 +23,23 @@ import {
 
 export interface TaskDetailPaneProps {
   errorMessage?: string | null;
-  isArchiving: boolean;
   isCompleting: boolean;
   isLoading: boolean;
   onBack: () => void;
   onComplete: () => void;
   onOpenSession: (sessionId: string) => void;
   onRetryLoad: () => void;
-  onToggleArchive: () => void;
   task: BoardTaskDetail | BoardTask | null;
 }
 
 export function TaskDetailPane({
   errorMessage,
-  isArchiving,
   isCompleting,
   isLoading,
   onBack,
   onComplete,
   onOpenSession,
   onRetryLoad,
-  onToggleArchive,
   task,
 }: TaskDetailPaneProps) {
   if (isLoading && !task) {
@@ -84,7 +79,6 @@ export function TaskDetailPane({
   if (!task) return null;
 
   const isCompleted = task.status === BoardTaskStatus.COMPLETED;
-  const isArchived = task.archivedAt !== null;
 
   return (
     <section
@@ -106,37 +100,16 @@ export function TaskDetailPane({
           >
             {BOARD_TASK_STATUS_LABELS[task.status]}
           </Chip>
-          {isArchived ? (
-            <Chip className="h-5 min-h-5 shrink-0 px-1.5 text-[11px]" size="sm" variant="soft">
-              已归档
-            </Chip>
-          ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {!isCompleted && !isArchived ? (
-            <Button
-              isDisabled={isArchiving}
-              isPending={isCompleting}
-              size="sm"
-              variant="primary"
-              onPress={onComplete}
-            >
+        {!isCompleted ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button isPending={isCompleting} size="sm" variant="primary" onPress={onComplete}>
               <Check aria-hidden className="size-3.5" />
               确认完成
             </Button>
-          ) : null}
-          <Button
-            isDisabled={isCompleting}
-            isPending={isArchiving}
-            size="sm"
-            variant="tertiary"
-            onPress={onToggleArchive}
-          >
-            <Archive aria-hidden className="size-3.5" />
-            {isArchived ? "取消归档" : "归档"}
-          </Button>
-        </div>
+          </div>
+        ) : null}
       </header>
 
       <ScrollShadow className="min-h-0 flex-1 overscroll-y-contain" orientation="vertical">

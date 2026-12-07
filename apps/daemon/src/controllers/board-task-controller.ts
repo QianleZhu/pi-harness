@@ -3,7 +3,6 @@ import type { HarnessConfig } from "../config/index.js";
 import type {
   BoardTaskListQueryDto,
   BoardTaskParamsDto,
-  DeleteBoardTaskQueryDto,
   ReopenBoardTaskDto,
   RetryBoardTaskDto,
   StopBoardTaskDto,
@@ -76,16 +75,12 @@ export class BoardTaskController {
   };
 
   public remove = (
-    request: FastifyRequest<{ Params: BoardTaskParamsDto; Querystring: DeleteBoardTaskQueryDto }>,
+    request: FastifyRequest<{ Params: BoardTaskParamsDto }>,
     reply: FastifyReply,
   ): FastifyReply => {
     if (!isMutationRequestAllowed(this.config, request)) return rejectMutation(reply);
     try {
-      this.tasks.delete(request.params.taskId, {
-        ...(request.query.confirmDiscardWorktree === undefined
-          ? {}
-          : { confirmDiscardWorktree: request.query.confirmDiscardWorktree }),
-      });
+      this.tasks.delete(request.params.taskId);
       return reply.status(204).send();
     } catch (error: unknown) {
       return this.sendError(reply, error);
@@ -145,8 +140,7 @@ export class BoardTaskController {
       const status =
         error.code === BoardTaskErrorCode.NOT_FOUND
           ? 404
-          : error.code === BoardTaskErrorCode.RUN_CONFLICT ||
-              error.code === BoardTaskErrorCode.WORKTREE_UNMERGED
+          : error.code === BoardTaskErrorCode.RUN_CONFLICT
             ? 409
             : 400;
       return reply.status(status).send({ code: error.code, message: error.message });

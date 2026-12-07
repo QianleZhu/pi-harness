@@ -34,7 +34,6 @@ const EnvironmentSchema = Type.Object({
   PI_HARNESS_WEB_SEARCH_URL: Type.Optional(Type.String({ minLength: 1 })),
   PI_HARNESS_WEB_DIST_PATH: Type.Optional(Type.String({ minLength: 1 })),
   PI_HARNESS_WEB_URL: Type.Optional(Type.String({ minLength: 1 })),
-  PI_HARNESS_WORKTREES_PATH: Type.Optional(Type.String({ minLength: 1 })),
 });
 
 type HarnessEnvironment = Static<typeof EnvironmentSchema>;
@@ -70,7 +69,6 @@ export interface HarnessConfig {
   skillGatewayUrl: string;
   skillOAuthClients: Readonly<Record<string, SkillOAuthClientConfig>>;
   webUrl: string;
-  worktreesRoot: string;
 }
 
 function parsePort(value: string | undefined): number {
@@ -253,12 +251,6 @@ export function loadHarnessConfig(input: NodeJS.ProcessEnv = process.env): Harne
     "default-workspace",
     env.PI_HARNESS_DEFAULT_WORKSPACE_PATH,
   );
-  const worktreesRoot = resolveExternalRoot(
-    "PI_HARNESS_WORKTREES_PATH",
-    globalRoot,
-    ".pi-harness-worktrees",
-    env.PI_HARNESS_WORKTREES_PATH,
-  );
   return {
     allowedCommandPrefixesPath: join(globalRoot, "allowed-command-prefixes.json"),
     credentialsPath: join(globalRoot, "credentials.json"),
@@ -283,6 +275,5 @@ export function loadHarnessConfig(input: NodeJS.ProcessEnv = process.env): Harne
     skillGatewayUrl,
     skillOAuthClients: resolveSkillOAuthClients(env),
     webUrl: parseLoopbackUrl("PI_HARNESS_WEB_URL", env.PI_HARNESS_WEB_URL ?? DEFAULT_WEB_URL),
-    worktreesRoot,
   };
 }

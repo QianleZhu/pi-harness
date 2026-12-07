@@ -43,14 +43,20 @@ export function formatLocalDate(timestampMs: number): string {
   return `${year}-${month}-${day}`;
 }
 
-export function sanitizeSchedulerTraceText(
-  text: string,
-  maxLength: number = MAX_SCHEDULER_TRACE_TEXT_LENGTH,
-): string {
+/** 复用调度日志的脱敏规则，保留分页读取需要的完整正文。 */
+export function redactSchedulerText(text: string): string {
   let sanitized = text;
   for (const { pattern, replacement } of SECRET_VALUE_PATTERNS) {
     sanitized = sanitized.replace(pattern, replacement);
   }
+  return sanitized;
+}
+
+export function sanitizeSchedulerTraceText(
+  text: string,
+  maxLength: number = MAX_SCHEDULER_TRACE_TEXT_LENGTH,
+): string {
+  const sanitized = redactSchedulerText(text);
   if (sanitized.length <= maxLength) {
     return sanitized;
   }

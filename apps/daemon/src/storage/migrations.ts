@@ -1139,4 +1139,23 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
         WHERE is_default = 1;
     `,
   },
+  {
+    version: "041-task-session-user-pause.sql",
+    sql: `
+      ALTER TABLE task_sessions ADD COLUMN is_user_paused INTEGER NOT NULL DEFAULT 0 CHECK (
+        is_user_paused IN (0, 1)
+      );
+    `,
+  },
+  {
+    // 调度会话统一使用所属工作区，旧的隔离字段随前向迁移收口。
+    version: "042-remove-task-worktree.sql",
+    sql: `
+      ALTER TABLE sessions DROP COLUMN worktree_state;
+      ALTER TABLE sessions DROP COLUMN worktree_base_ref;
+      ALTER TABLE sessions DROP COLUMN worktree_branch;
+      ALTER TABLE sessions DROP COLUMN worktree_path;
+      ALTER TABLE board_tasks DROP COLUMN isolation_mode;
+    `,
+  },
 ];

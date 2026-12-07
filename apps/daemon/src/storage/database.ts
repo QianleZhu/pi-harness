@@ -18,7 +18,6 @@ import {
 } from "@pi-harness/agent-runtime/user-input";
 import { ApprovalPolicy, type ApprovalPolicyValue, isApprovalPolicy } from "@pi-harness/policy";
 import { isPlainObject } from "es-toolkit";
-import { isWorktreeState, WorktreeState } from "../schemas/board-task.js";
 import { FileOpenMode, type FileOpenMode as FileOpenModeValue } from "../schemas/file-open.js";
 import { type BoardTaskRepository, SqliteBoardTaskRepository } from "./board-task-repository.js";
 import {
@@ -163,10 +162,6 @@ export interface SessionRecord {
   updatedAt: number;
   workspaceId: string;
   workspaceRoot: string;
-  worktreeBaseRef: string | null;
-  worktreeBranch: string | null;
-  worktreePath: string | null;
-  worktreeState: WorktreeState;
 }
 
 export interface WorkspaceRecord {
@@ -191,17 +186,6 @@ export interface CreateSessionRecord {
   thinkingLevel: ThinkingLevel;
   title: string;
   workspaceId: string;
-  worktreeBaseRef?: string | null;
-  worktreeBranch?: string | null;
-  worktreePath?: string | null;
-  worktreeState?: WorktreeState;
-}
-
-export interface UpdateSessionWorktreeInput {
-  worktreeBaseRef?: string | null;
-  worktreeBranch?: string | null;
-  worktreePath?: string | null;
-  worktreeState: WorktreeState;
 }
 
 export interface SessionSearchDocumentRecord {
@@ -252,7 +236,6 @@ export interface SessionRepository {
     updatedAt: number,
   ): boolean;
   updateTitle(sessionId: string, title: string, updatedAt: number): boolean;
-  updateWorktree(sessionId: string, input: UpdateSessionWorktreeInput, updatedAt: number): boolean;
 }
 
 export interface WorkspaceRepository {
@@ -371,10 +354,6 @@ function mapSession(row: DatabaseRow): SessionRecord {
   if (approvalPolicy !== null && !isApprovalPolicy(approvalPolicy)) {
     throw new Error("Invalid database value for approval_policy");
   }
-  const worktreeState = readRequiredString(row, "worktree_state");
-  if (!isWorktreeState(worktreeState)) {
-    throw new Error("Invalid database value for worktree_state");
-  }
   const forkedFromSessionId = readNullableString(row, "forked_from_session_id");
   const forkedFromEventSeq = readNullableNumber(row, "forked_from_event_seq");
   const forkedFromSessionTitle = readNullableString(row, "forked_from_session_title");
@@ -397,10 +376,6 @@ function mapSession(row: DatabaseRow): SessionRecord {
     updatedAt: readRequiredNumber(row, "updated_at"),
     workspaceId: readRequiredString(row, "workspace_id"),
     workspaceRoot: readRequiredString(row, "workspace_root"),
-    worktreeBaseRef: readNullableString(row, "worktree_base_ref"),
-    worktreeBranch: readNullableString(row, "worktree_branch"),
-    worktreePath: readNullableString(row, "worktree_path"),
-    worktreeState,
   };
 }
 
@@ -1021,9 +996,9 @@ class SqliteSessionRepository implements SessionRepository {
         `INSERT INTO sessions (
            id, workspace_id, provider_id, model_id, thinking_level, title, last_seq,
            forked_from_session_id, forked_from_event_seq,
-           approval_policy, worktree_path, worktree_branch, worktree_base_ref, worktree_state,
+           approval_policy,
            created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -1036,10 +1011,6 @@ class SqliteSessionRepository implements SessionRepository {
         session.forkedFromSessionId ?? null,
         session.forkedFromEventSeq ?? null,
         session.approvalPolicy ?? null,
-        session.worktreePath ?? null,
-        session.worktreeBranch ?? null,
-        session.worktreeBaseRef ?? null,
-        session.worktreeState ?? WorktreeState.NONE,
         session.createdAt,
         session.createdAt,
       );
@@ -1056,12 +1027,7 @@ class SqliteSessionRepository implements SessionRepository {
     const row = this.database
       .prepare(
         `SELECT sessions.*,
-                CASE
-                  WHEN sessions.worktree_state IN ('active', 'conflict')
-                   AND sessions.worktree_path IS NOT NULL
-                    THEN sessions.worktree_path
-                  ELSE workspaces.root_path
-                END AS workspace_root,
+                workspaces.root_path AS workspace_root,
                 source_sessions.title AS forked_from_session_title
          FROM sessions
          INNER JOIN workspaces ON workspaces.id = sessions.workspace_id
@@ -1077,12 +1043,7 @@ class SqliteSessionRepository implements SessionRepository {
     const rows = this.database
       .prepare(
         `SELECT sessions.*,
-                CASE
-                  WHEN sessions.worktree_state IN ('active', 'conflict')
-                   AND sessions.worktree_path IS NOT NULL
-                    THEN sessions.worktree_path
-                  ELSE workspaces.root_path
-                END AS workspace_root,
+                workspaces.root_path AS workspace_root,
                 source_sessions.title AS forked_from_session_title
          FROM sessions
          INNER JOIN workspaces ON workspaces.id = sessions.workspace_id
@@ -1238,32 +1199,6 @@ class SqliteSessionRepository implements SessionRepository {
       this.database
         .prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?")
         .run(title, updatedAt, sessionId).changes > 0
-    );
-  }
-
-  public updateWorktree(
-    sessionId: string,
-    input: UpdateSessionWorktreeInput,
-    updatedAt: number,
-  ): boolean {
-    const current = this.find(sessionId);
-    if (!current) return false;
-    return (
-      this.database
-        .prepare(
-          `UPDATE sessions
-           SET worktree_path = ?, worktree_branch = ?, worktree_base_ref = ?, worktree_state = ?,
-               updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(
-          input.worktreePath === undefined ? current.worktreePath : input.worktreePath,
-          input.worktreeBranch === undefined ? current.worktreeBranch : input.worktreeBranch,
-          input.worktreeBaseRef === undefined ? current.worktreeBaseRef : input.worktreeBaseRef,
-          input.worktreeState,
-          updatedAt,
-          sessionId,
-        ).changes > 0
     );
   }
 }

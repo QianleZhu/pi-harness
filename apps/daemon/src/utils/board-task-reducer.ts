@@ -18,6 +18,7 @@ import {
   TaskReportOutcome,
   TaskSessionExecutionStatus,
 } from "../schemas/board-task.js";
+import { TaskRunTerminalStatus } from "../schemas/task-worker.js";
 import type {
   PendingToolApproval,
   PendingUserInput,
@@ -35,11 +36,13 @@ export interface ReduceTaskSessionStatusInput {
   pendingInputCount: number;
   pendingQueueCount: number;
   persistedStatus: TaskSessionExecutionStatus;
+  terminalStatus?: TaskRunTerminalStatus;
 }
 
 export interface TaskSessionReductionState {
   executionStatus: TaskSessionExecutionStatus;
   failureReason?: string | null;
+  isUserPaused?: boolean;
   pendingApprovals: readonly PendingToolApproval[];
   pendingInputs: readonly PendingUserInput[];
   sessionId: string;
@@ -57,6 +60,7 @@ export interface DerivedRunMetrics {
   failureMessage: string | null;
   filePaths: ReadonlySet<string>;
   progress: BoardTaskProgress | null;
+  terminalStatus?: TaskRunTerminalStatus;
 }
 
 /** 单 Session execution_status 确定性归约（按技术方案 4.3 优先级）。 */
@@ -66,13 +70,20 @@ export function reduceTaskSessionExecutionStatus(
   if (input.pendingApprovalCount > 0 || input.pendingInputCount > 0) {
     return TaskSessionExecutionStatus.WAITING;
   }
-  if (input.isRunning) {
+  // 运行时清理可能晚于终态事件，已结束的同一轮不能回退为运行中。
+  if (input.isRunning && input.terminalStatus === undefined) {
     return TaskSessionExecutionStatus.RUNNING;
   }
-  if (input.persistedStatus === TaskSessionExecutionStatus.FAILED) {
+  if (
+    input.terminalStatus === TaskRunTerminalStatus.FAILED ||
+    (input.terminalStatus === undefined && input.persistedStatus === TaskSessionExecutionStatus.FAILED)
+  ) {
     return TaskSessionExecutionStatus.FAILED;
   }
-  if (input.persistedStatus === TaskSessionExecutionStatus.ABORTED) {
+  if (
+    input.terminalStatus === TaskRunTerminalStatus.ABORTED ||
+    (input.terminalStatus === undefined && input.persistedStatus === TaskSessionExecutionStatus.ABORTED)
+  ) {
     return TaskSessionExecutionStatus.ABORTED;
   }
   if (input.pendingQueueCount > 0) {
@@ -92,11 +103,14 @@ export function reduceTaskSessionExecutionStatus(
   }
   if (
     input.lastReportOutcome === TaskReportOutcome.WAITING ||
-    input.persistedStatus === TaskSessionExecutionStatus.WAITING
+    (input.terminalStatus === undefined &&
+      input.persistedStatus === TaskSessionExecutionStatus.WAITING)
   ) {
     return TaskSessionExecutionStatus.WAITING;
   }
-  return TaskSessionExecutionStatus.IDLE;
+  return input.terminalStatus === TaskRunTerminalStatus.COMPLETED
+    ? TaskSessionExecutionStatus.READY
+    : TaskSessionExecutionStatus.IDLE;
 }
 
 /** 整 Task status 与 attention_kind 确定性归约（跨全部关联 task_sessions）。 */
@@ -138,12 +152,38 @@ export function reduceBoardTaskState(input: {
     };
   }
 
+  const hasRunningSession = input.sessions.some(
+    (session) => session.executionStatus === TaskSessionExecutionStatus.RUNNING,
+  );
+  const hasQueuedSession = input.sessions.some(
+    (session) => session.executionStatus === TaskSessionExecutionStatus.QUEUED,
+  );
   if (input.isWorkerActive) {
     return {
       attentionKind: null,
       attentionReason: null,
-      status: BoardTaskStatus.IN_PROGRESS,
+      status: !hasRunningSession && hasQueuedSession
+        ? BoardTaskStatus.QUEUED
+        : BoardTaskStatus.IN_PROGRESS,
     };
+  }
+
+  // 没有新一轮执行时，Worker 验收结论和用户确认优先于旧会话的执行结果。
+  if (!hasRunningSession && !hasQueuedSession) {
+    if (input.currentStatus === BoardTaskStatus.CONFIRMATION) {
+      return {
+        attentionKind: TaskAttentionKind.CONFIRMATION,
+        attentionReason: null,
+        status: BoardTaskStatus.CONFIRMATION,
+      };
+    }
+    if (input.currentStatus === BoardTaskStatus.COMPLETED && input.completedAt !== null) {
+      return {
+        attentionKind: null,
+        attentionReason: null,
+        status: BoardTaskStatus.COMPLETED,
+      };
+    }
   }
 
   const failedSession = input.sessions.find(
@@ -163,7 +203,9 @@ export function reduceBoardTaskState(input: {
   if (abortedSession) {
     return {
       attentionKind: TaskAttentionKind.ABORTED,
-      attentionReason: abortedSession.failureReason || abortedSession.summary || "任务已中止",
+      attentionReason: abortedSession.isUserPaused
+        ? "用户已在会话中手动暂停，调度已停止驱动"
+        : abortedSession.failureReason || abortedSession.summary || "任务已中止",
       status: BoardTaskStatus.WAITING,
     };
   }
@@ -190,9 +232,7 @@ export function reduceBoardTaskState(input: {
     };
   }
 
-  if (
-    input.sessions.some((session) => session.executionStatus === TaskSessionExecutionStatus.RUNNING)
-  ) {
+  if (hasRunningSession) {
     return {
       attentionKind: null,
       attentionReason: null,
@@ -200,31 +240,11 @@ export function reduceBoardTaskState(input: {
     };
   }
 
-  if (
-    input.sessions.some((session) => session.executionStatus === TaskSessionExecutionStatus.QUEUED)
-  ) {
+  if (hasQueuedSession) {
     return {
       attentionKind: null,
       attentionReason: null,
       status: BoardTaskStatus.QUEUED,
-    };
-  }
-
-  if (
-    input.sessions.some((session) => session.executionStatus === TaskSessionExecutionStatus.READY)
-  ) {
-    return {
-      attentionKind: TaskAttentionKind.CONFIRMATION,
-      attentionReason: null,
-      status: BoardTaskStatus.CONFIRMATION,
-    };
-  }
-
-  if (input.currentStatus === BoardTaskStatus.COMPLETED && input.completedAt !== null) {
-    return {
-      attentionKind: null,
-      attentionReason: null,
-      status: BoardTaskStatus.COMPLETED,
     };
   }
 
@@ -241,41 +261,42 @@ export function readRunFailureMessage(data: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+/** 从指定 Run 的最新 Todo 或 Plan 汇总当前步骤、完成数和文件变更。 */
 export function deriveRunMetrics(
   events: readonly HarnessEvent[],
   runId: string,
 ): DerivedRunMetrics {
-  let currentStep: string | null = null;
+  let todoStep: string | null = null;
+  let planStep: string | null = null;
   let failureMessage: string | null = null;
-  let progress: BoardTaskProgress | null = null;
+  let todoProgress: BoardTaskProgress | null = null;
+  let planProgress: BoardTaskProgress | null = null;
+  let terminalStatus: TaskRunTerminalStatus | undefined;
   const filePaths = new Set<string>();
 
   for (const event of events) {
     if (event.runId !== runId) continue;
     if (event.type === HarnessEventType.TODO_UPDATED && isTodoUpdatedData(event.data)) {
       const todos = event.data.todos.filter((todo) => todo.status !== TodoStatus.CANCELLED);
-      currentStep =
+      todoStep =
         todos.find((todo) => todo.status === TodoStatus.IN_PROGRESS)?.content ??
         todos.find((todo) => todo.status === TodoStatus.BLOCKED)?.content ??
         todos.find((todo) => todo.status === TodoStatus.PENDING)?.content ??
-        currentStep;
-      progress = {
+        null;
+      todoProgress = {
         completed: todos.filter((todo) => todo.status === TodoStatus.COMPLETED).length,
         total: todos.length,
       };
     }
     if (event.type === HarnessEventType.PLAN_UPDATED && isPlanUpdatedData(event.data)) {
-      currentStep =
+      planStep =
         event.data.plan.find((step) => step.status === PlanStepStatus.IN_PROGRESS)?.step ??
         event.data.plan.find((step) => step.status === PlanStepStatus.PENDING)?.step ??
-        currentStep;
-      if (progress === null) {
-        progress = {
-          completed: event.data.plan.filter((step) => step.status === PlanStepStatus.COMPLETED)
-            .length,
-          total: event.data.plan.length,
-        };
-      }
+        null;
+      planProgress = {
+        completed: event.data.plan.filter((step) => step.status === PlanStepStatus.COMPLETED).length,
+        total: event.data.plan.length,
+      };
     }
     if (
       event.type === HarnessEventType.FILE_CHANGED &&
@@ -286,11 +307,23 @@ export function deriveRunMetrics(
     }
     if (event.type === HarnessEventType.RUN_FAILED || event.type === HarnessEventType.RUN_ABORTED) {
       failureMessage = readRunFailureMessage(event.data) ?? failureMessage;
+      terminalStatus =
+        event.type === HarnessEventType.RUN_FAILED
+          ? TaskRunTerminalStatus.FAILED
+          : TaskRunTerminalStatus.ABORTED;
     }
     if (event.type === HarnessEventType.RUN_COMPLETED) {
       failureMessage = null;
+      terminalStatus = TaskRunTerminalStatus.COMPLETED;
     }
   }
 
-  return { currentStep, failureMessage, filePaths, progress };
+  // Todo 和 Plan 各自保留最新快照，步骤和完成数使用同一来源。
+  return {
+    currentStep: todoProgress === null ? planStep : todoStep,
+    failureMessage,
+    filePaths,
+    progress: todoProgress ?? planProgress,
+    ...(terminalStatus === undefined ? {} : { terminalStatus }),
+  };
 }

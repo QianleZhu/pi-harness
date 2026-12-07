@@ -16,8 +16,6 @@ import {
   TaskReportOutcome,
   TaskSessionExecutionStatus,
   TaskSessionSummarySource,
-  WorkspaceIsolationMode,
-  WorktreeState,
 } from "../schemas/board-task.js";
 import type { TaskCenterEventBroker } from "../sse/task-center-event-broker.js";
 import type {
@@ -104,7 +102,6 @@ export const BoardTaskErrorCode = {
   NOT_FOUND: TaskCenterErrorCode.TASK_NOT_FOUND,
   RUN_CONFLICT: "BOARD_TASK_RUN_CONFLICT",
   WORKSPACE_INVALID: "WORKSPACE_INVALID",
-  WORKTREE_UNMERGED: TaskCenterErrorCode.WORKTREE_UNMERGED,
 } as const;
 
 export type BoardTaskErrorCode = (typeof BoardTaskErrorCode)[keyof typeof BoardTaskErrorCode];
@@ -124,15 +121,18 @@ export type { BoardTaskProgress };
 export interface TaskSessionView {
   approvalPolicy: ApprovalPolicyValue | null;
   createdAt: number;
+  currentStep: string | null;
   effectiveApprovalPolicy: ApprovalPolicyValue;
   executionStatus: TaskSessionExecutionStatus;
   isReadOnlyHint: boolean;
+  isUserPaused: boolean;
   isWorkspaceRemoved: boolean;
   lastReportArtifacts: readonly string[] | null;
   lastReportOutcome: TaskReportOutcome | null;
   latestRunId: string | null;
   pendingApprovalCount: number;
   pendingInputCount: number;
+  progress: BoardTaskProgress | null;
   queueCount: number;
   roleLabel: string | null;
   sessionId: string;
@@ -143,8 +143,6 @@ export interface TaskSessionView {
   updatedAt: number;
   workspaceId: string;
   workspaceName: string;
-  worktreeBranch: string | null;
-  worktreeState: WorktreeState;
 }
 
 export interface BoardTaskView extends BoardTaskRecord {
@@ -166,7 +164,6 @@ export interface BoardTaskDetailView extends BoardTaskView {
 
 export interface CreateBoardTaskInput {
   approvalPolicy?: ApprovalPolicyValue | null;
-  isolationMode?: WorkspaceIsolationMode;
   isTitleLocked?: boolean;
   objective: string;
   primaryWorkspaceId?: string | null;
@@ -183,8 +180,6 @@ export interface AttachTaskSessionInput {
 export interface UpdateBoardTaskInput {
   approvalPolicy?: ApprovalPolicyValue | null;
   archived?: boolean;
-  confirmDiscardWorktree?: boolean;
-  isolationMode?: WorkspaceIsolationMode;
   objective?: string;
   status?: typeof BoardTaskStatus.COMPLETED;
   title?: string;
@@ -205,7 +200,6 @@ export interface StopBoardTaskInput {
 }
 
 export interface ReconcileBoardTaskResult {
-  becameConfirmation: boolean;
   previousAttentionKind: TaskAttentionKind | null;
   previousStatus: BoardTaskStatus;
   task: BoardTaskRecord;
@@ -233,10 +227,6 @@ function formatWorkspaceName(workspace: WorkspaceRecord | null): string {
   return workspace.name?.trim() || basename(workspace.rootPath);
 }
 
-function isUnmergedWorktree(state: WorktreeState): boolean {
-  return state === WorktreeState.ACTIVE || state === WorktreeState.CONFLICT;
-}
-
 function extractUserMessagePrompt(event: HarnessEvent): string | null {
   if (event.type !== HarnessEventType.MESSAGE_COMPLETED || !isHarnessUserMessage(event.data)) {
     return null;
@@ -262,7 +252,6 @@ export interface TaskSlotSyncOptions {
 export class BoardTaskService {
   private readonly lastFailureReasonBySession = new Map<string, string>();
   private sessionOperations: TaskSessionOperations | null = null;
-  private onTaskEnteredConfirmation: ((task: BoardTaskView) => void) | null = null;
   private onTaskSlotStateChanged: ((taskId: string, options?: TaskSlotSyncOptions) => void) | null =
     null;
   private isTaskWorkerActive: ((taskId: string) => boolean) | null = null;
@@ -285,10 +274,6 @@ export class BoardTaskService {
 
   public setSessionOperations(operations: TaskSessionOperations): void {
     this.sessionOperations = operations;
-  }
-
-  public setConfirmationObserver(observer: (task: BoardTaskView) => void): void {
-    this.onTaskEnteredConfirmation = observer;
   }
 
   public setTaskSlotStateObserver(
@@ -388,11 +373,9 @@ export class BoardTaskService {
       throw new BoardTaskServiceError(BoardTaskErrorCode.INVALID_INPUT, "任务标题不能为空");
     }
     const created = this.tasks.create({
-      approvalPolicy:
-        input.approvalPolicy === undefined ? ApprovalPolicy.FULL_ACCESS : input.approvalPolicy,
+      approvalPolicy: input.approvalPolicy ?? ApprovalPolicy.FULL_ACCESS,
       createdAt: Date.now(),
       id: randomUUID(),
-      isolationMode: input.isolationMode ?? WorkspaceIsolationMode.AUTO,
       isTitleLocked: input.isTitleLocked ?? false,
       objective: input.objective.trim(),
       primaryWorkspaceId,
@@ -491,11 +474,8 @@ export class BoardTaskService {
     return reconciled.task;
   }
 
-  public delete(taskId: string, options: { confirmDiscardWorktree?: boolean } = {}): void {
+  public delete(taskId: string): void {
     this.getRequired(taskId, { allowArchived: true });
-    if (!options.confirmDiscardWorktree) {
-      this.assertNoUnmergedWorktrees(taskId);
-    }
     if (!this.tasks.delete(taskId)) {
       throw new BoardTaskServiceError(BoardTaskErrorCode.NOT_FOUND, "看板任务不存在");
     }
@@ -531,27 +511,8 @@ export class BoardTaskService {
       );
     }
 
-    if (input.archived === true && !input.confirmDiscardWorktree) {
-      this.assertNoUnmergedWorktrees(taskId);
-    }
-
     const now = Date.now();
     const links = this.taskSessions.listByTaskId(taskId);
-
-    if (input.status === BoardTaskStatus.COMPLETED) {
-      for (const link of links) {
-        if (
-          link.executionStatus === TaskSessionExecutionStatus.READY ||
-          link.lastReportOutcome === TaskReportOutcome.READY
-        ) {
-          this.taskSessions.update(link.sessionId, {
-            executionStatus: TaskSessionExecutionStatus.IDLE,
-            lastReportOutcome: null,
-            updatedAt: now,
-          });
-        }
-      }
-    }
 
     const nextStatus = input.status ?? current.status;
     const updated = this.tasks.update(taskId, {
@@ -564,7 +525,6 @@ export class BoardTaskService {
             completedAt: current.completedAt ?? now,
           }
         : {}),
-      ...(input.isolationMode === undefined ? {} : { isolationMode: input.isolationMode }),
       ...(input.objective === undefined ? {} : { objective: input.objective.trim() }),
       status: nextStatus,
       ...(title === undefined ? {} : { isTitleLocked: true, title }),
@@ -609,12 +569,26 @@ export class BoardTaskService {
     }
     const target = this.pickTargetSession(task.id, input.sessionId);
     const now = Date.now();
+    const sessionsToUnlock =
+      input.sessionId === undefined ? this.taskSessions.listByTaskId(task.id) : [target];
+    for (const link of sessionsToUnlock) {
+      if (link.isUserPaused) {
+        this.taskSessions.update(link.sessionId, {
+          isUserPaused: false,
+          updatedAt: now,
+        });
+      }
+    }
     this.taskSessions.update(target.sessionId, {
+      isUserPaused: false,
       lastReportOutcome: null,
       updatedAt: now,
     });
     this.tasks.update(task.id, {
       completedAt: null,
+      attentionKind: null,
+      attentionReason: null,
+      status: BoardTaskStatus.PENDING,
       updatedAt: now,
     });
     this.onTaskActionCardsResolve?.(task.id, "reopened");
@@ -663,12 +637,26 @@ export class BoardTaskService {
     }
     this.lastFailureReasonBySession.delete(target.sessionId);
     const now = Date.now();
+    const sessionsToUnlock =
+      input.sessionId === undefined ? this.taskSessions.listByTaskId(task.id) : [target];
+    for (const link of sessionsToUnlock) {
+      if (link.isUserPaused) {
+        this.taskSessions.update(link.sessionId, {
+          isUserPaused: false,
+          updatedAt: now,
+        });
+      }
+    }
     this.taskSessions.update(target.sessionId, {
+      isUserPaused: false,
       lastReportOutcome: null,
       updatedAt: now,
     });
     this.tasks.update(task.id, {
       completedAt: null,
+      attentionKind: null,
+      attentionReason: null,
+      status: BoardTaskStatus.PENDING,
       updatedAt: now,
     });
     this.onTaskActionCardsResolve?.(task.id, "reopened");
@@ -764,7 +752,7 @@ export class BoardTaskService {
     return updated;
   }
 
-  /** 记录任务会话的结构化状态汇报，并触发整任务状态归约与多会话收束判定。 */
+  /** 记录任务会话的结构化状态汇报并同步关联任务。 */
   public async recordSessionReport(
     input: RecordSessionReportInput,
   ): Promise<ReconcileBoardTaskResult | null> {
@@ -792,9 +780,6 @@ export class BoardTaskService {
     }
     const view = await this.loadView(reconciled.task);
     this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view);
-    if (reconciled.becameConfirmation) {
-      this.onTaskEnteredConfirmation?.(view);
-    }
     return reconciled;
   }
 
@@ -824,6 +809,8 @@ export class BoardTaskService {
         this.sessionOperations?.isSessionActive(link.sessionId) ??
         link.executionStatus === TaskSessionExecutionStatus.RUNNING;
       const pendingQueueCount = queueCounts.get(link.sessionId) ?? 0;
+      const terminalStatus =
+        link.lastRunResult?.runId === link.latestRunId ? link.lastRunResult.terminalStatus : undefined;
       const nextSessionStatus = reduceTaskSessionExecutionStatus({
         isRunning,
         lastReportOutcome: link.lastReportOutcome,
@@ -831,6 +818,7 @@ export class BoardTaskService {
         pendingInputCount: pendingInputs.length,
         pendingQueueCount,
         persistedStatus: link.executionStatus,
+        ...(terminalStatus === undefined ? {} : { terminalStatus }),
       });
       if (nextSessionStatus !== link.executionStatus) {
         this.taskSessions.update(link.sessionId, {
@@ -841,6 +829,7 @@ export class BoardTaskService {
       return {
         executionStatus: nextSessionStatus,
         failureReason: this.lastFailureReasonBySession.get(link.sessionId) ?? null,
+        isUserPaused: link.isUserPaused,
         pendingApprovals,
         pendingInputs,
         sessionId: link.sessionId,
@@ -873,14 +862,26 @@ export class BoardTaskService {
         }) ?? current)
       : current;
 
+    // 新一轮执行或待处理事项会撤销上一轮验收操作。
+    if (current.status === BoardTaskStatus.CONFIRMATION && updated.status !== current.status) {
+      this.onTaskActionCardsResolve?.(taskId, "reopened");
+    }
+
     return {
-      becameConfirmation:
-        current.status !== BoardTaskStatus.CONFIRMATION &&
-        updated.status === BoardTaskStatus.CONFIRMATION,
       previousAttentionKind: current.attentionKind,
       previousStatus: current.status,
       task: updated,
     };
+  }
+
+  /** 响应 Worker 启停或用户接管，归约任务状态并广播。 */
+  public async syncTaskExecution(taskId: string, timestamp = Date.now()): Promise<void> {
+    const task = this.tasks.find(taskId);
+    if (!task) return;
+    const reconciled = this.reconcileTask(taskId, timestamp);
+    this.onTaskSlotStateChanged?.(taskId);
+    const view = await this.loadView(reconciled.task);
+    this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view, timestamp);
   }
 
   public async handleEvent(event: HarnessEvent): Promise<void> {
@@ -965,9 +966,8 @@ export class BoardTaskService {
       reconciled.task.status !== reconciled.previousStatus ||
       reconciled.task.attentionKind !== reconciled.previousAttentionKind;
 
-    if (isAttentionEvent || stateChanged) {
-      this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view, event.timestamp);
-    }
+    // 其他会话仍在运行时，本会话的生命周期变化也要同步到详情。
+    this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view, event.timestamp);
     if (stateChanged) {
       this.onTaskSlotStateChanged?.(link.taskId);
     }
@@ -987,28 +987,12 @@ export class BoardTaskService {
         event.timestamp,
       );
     }
-    if (reconciled.becameConfirmation) {
-      this.onTaskEnteredConfirmation?.(view);
-    }
   }
 
   private assertWorkspace(workspaceId: string): void {
     const workspace = this.workspaces.find(workspaceId);
     if (!workspace || workspace.removedAt !== null) {
       throw new BoardTaskServiceError(BoardTaskErrorCode.WORKSPACE_INVALID, "Workspace 不存在");
-    }
-  }
-
-  private assertNoUnmergedWorktrees(taskId: string): void {
-    const links = this.taskSessions.listByTaskId(taskId);
-    for (const link of links) {
-      const session = this.sessions.find(link.sessionId);
-      if (session && isUnmergedWorktree(session.worktreeState)) {
-        throw new BoardTaskServiceError(
-          BoardTaskErrorCode.WORKTREE_UNMERGED,
-          "任务包含尚未合并的 Git Worktree 分支，请确认后再继续",
-        );
-      }
     }
   }
 
@@ -1116,7 +1100,9 @@ export class BoardTaskService {
       );
       for (const [runId, runEvents] of loaded) eventsByRunId.set(runId, runEvents);
     }
-    return this.buildView(task, links, queueCounts, eventsByRunId, runningOverrides);
+    // 并行会话或 Worker 可能在读取 JSONL 期间更新 Task 状态。
+    const currentTask = this.tasks.find(task.id) ?? task;
+    return this.buildView(currentTask, links, queueCounts, eventsByRunId, runningOverrides);
   }
 
   private async buildDetailView(task: BoardTaskRecord): Promise<BoardTaskDetailView> {
@@ -1169,7 +1155,6 @@ export class BoardTaskService {
     let totalPendingApprovals = 0;
     let totalPendingInputs = 0;
     let totalQueueCount = 0;
-    const reductionStates = [];
 
     for (const link of links) {
       const session: SessionRecord | null = this.sessions.find(link.sessionId);
@@ -1182,6 +1167,11 @@ export class BoardTaskService {
         sessionId: link.sessionId,
       });
       const queueCount = queueCounts.get(link.sessionId) ?? 0;
+      const runEvents = link.latestRunId ? (eventsByRunId.get(link.latestRunId) ?? []) : [];
+      const metrics = link.latestRunId ? deriveRunMetrics(runEvents, link.latestRunId) : null;
+      const terminalStatus =
+        metrics?.terminalStatus ??
+        (link.lastRunResult?.runId === link.latestRunId ? link.lastRunResult.terminalStatus : undefined);
       const isRunning =
         runningOverrides.get(link.sessionId) ??
         this.sessionOperations?.isSessionActive(link.sessionId) ??
@@ -1193,9 +1183,8 @@ export class BoardTaskService {
         pendingInputCount: pendingInputs.length,
         pendingQueueCount: queueCount,
         persistedStatus: link.executionStatus,
+        ...(terminalStatus === undefined ? {} : { terminalStatus }),
       });
-      const runEvents = link.latestRunId ? (eventsByRunId.get(link.latestRunId) ?? []) : [];
-      const metrics = link.latestRunId ? deriveRunMetrics(runEvents, link.latestRunId) : null;
       if (metrics) {
         if (currentStep === null && metrics.currentStep !== null) {
           currentStep = metrics.currentStep;
@@ -1214,28 +1203,21 @@ export class BoardTaskService {
       totalPendingInputs += pendingInputs.length;
       totalQueueCount += queueCount;
 
-      reductionStates.push({
-        executionStatus,
-        failureReason:
-          this.lastFailureReasonBySession.get(link.sessionId) ?? metrics?.failureMessage ?? null,
-        pendingApprovals,
-        pendingInputs,
-        sessionId: link.sessionId,
-        summary: link.summary,
-      });
-
       sessionViews.push({
         approvalPolicy: session.approvalPolicy,
         createdAt: link.createdAt,
+        currentStep: metrics?.currentStep ?? null,
         effectiveApprovalPolicy: session.approvalPolicy ?? globalApprovalPolicy,
         executionStatus,
         isReadOnlyHint: link.isReadOnlyHint,
+        isUserPaused: link.isUserPaused,
         isWorkspaceRemoved: workspace === null || workspace.removedAt !== null,
         lastReportArtifacts: link.lastReportArtifacts,
         lastReportOutcome: link.lastReportOutcome,
         latestRunId: link.latestRunId,
         pendingApprovalCount: pendingApprovals.length,
         pendingInputCount: pendingInputs.length,
+        progress: metrics?.progress ?? null,
         queueCount,
         roleLabel: link.roleLabel,
         sessionId: link.sessionId,
@@ -1246,16 +1228,9 @@ export class BoardTaskService {
         updatedAt: link.updatedAt,
         workspaceId: session.workspaceId,
         workspaceName: formatWorkspaceName(workspace),
-        worktreeBranch: session.worktreeBranch,
-        worktreeState: session.worktreeState,
       });
     }
 
-    const reduced = reduceBoardTaskState({
-      completedAt: task.completedAt,
-      currentStatus: task.status,
-      sessions: reductionStates,
-    });
     const primaryWorkspace =
       task.primaryWorkspaceId === null ? null : this.workspaces.find(task.primaryWorkspaceId);
     const activeWorkspaceNames = [
@@ -1268,10 +1243,9 @@ export class BoardTaskService {
         ? formatWorkspaceName(primaryWorkspace)
         : (activeWorkspaceNames[0] ?? formatWorkspaceName(primaryWorkspace));
 
+    // 列表、详情和 SSE 共用已归约的任务状态，读取时只投影会话进度和摘要。
     return {
       ...task,
-      attentionKind: reduced.attentionKind,
-      attentionReason: reduced.attentionReason,
       currentStep,
       fileChangeCount: filePaths.size,
       pendingApprovalCount: totalPendingApprovals,
@@ -1279,7 +1253,6 @@ export class BoardTaskService {
       progress: hasProgress ? { completed: progressCompleted, total: progressTotal } : null,
       queueCount: totalQueueCount,
       sessions: sessionViews,
-      status: reduced.status,
       workspaceName,
     };
   }

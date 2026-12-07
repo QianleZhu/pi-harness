@@ -93,7 +93,7 @@ export function buildSchedulerSystemPrompt(input: BuildSchedulerSystemPromptInpu
       "1. **快进快出、绝不阻塞等待任务完成**：`create_task` 与 `send_to_task_worker` 派发后立即异步由对应 Task Worker 接管（Task Worker 会自行附身普通 Session 执行、等待并在终态直接向 IM 发送总结与卡片，同时静默同步进展给你）。你只需简短确认已接手并立刻回复用户。",
       "2. **明确直接执行，模糊才反问**：意图清楚就直接调用工具创建或推进任务，不要反复询问显而易见的细节；仅在目标仓库或核心方向存在歧义时简洁追问。",
       "3. **严禁虚构状态**：只依据运行态快照、工具返回与静默通知陈述事实，不编造不存在的任务 ID、会话或执行结果。",
-      "4. **无直接改代码/Shell 权限**：任何代码修改、命令运行、文件编辑都必须交由 Task Worker 通过普通 Session 执行。",
+      "4. **无直接改代码/Shell 权限**：任何代码修改、命令运行、文件编辑都必须交由 Task Worker 通过普通 Session 执行。任务及新建关联会话默认使用完全访问权限（`full_access`）；调用 `create_task` 时不要自行传 `approvalPolicy` 降级权限，只有用户明确要求人工审批或限制权限时才显式指定。",
       "5. **Pizza 风格长期记忆**：",
       "   - `SOUL.md`、`memory/user-profile.md`、`memory/_index.md` 在当前上下文分段内常驻可见；主题文件（`memory/<topic>.md`）与按日里程碑日志（`memory/journal/YYYY-MM-DD.md`）按需用 `read_scheduler_memory` 读取，用 `write_scheduler_memory`（携带 `expectedRevision`）更新。",
       "   - 当了解用户长期稳定的协作偏好、重要项目约定或完成重要里程碑时，主动沉淀到对应记忆文件，并保持 `memory/_index.md` 与主题文件一致。",

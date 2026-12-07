@@ -31,7 +31,7 @@ import type { UserInputSubmission } from "@pi-harness/agent-runtime/user-input";
 import { useEffect, useMemo, useState } from "react";
 import { abortSessionRun, resolveToolApproval, resolveUserInput, UserInputCard } from "../../chat";
 import type { SchedulerMessage } from "../api/scheduler-api";
-import { SchedulerCardKind, SchedulerCardStatus } from "../constants/board-task";
+import { BoardTaskStatus, SchedulerCardKind, SchedulerCardStatus } from "../constants/board-task";
 import {
   formatCountdownMs,
   parseInputRequestPayload,
@@ -39,6 +39,7 @@ import {
   readSessionHighlights,
   readStringField,
 } from "../utils/board-format";
+import { BoardTaskStatusChip } from "./board-task-status-chip";
 
 const TERMINAL_STATUS_LABELS: Record<Exclude<SchedulerCardStatus, "active">, string> = {
   [SchedulerCardStatus.DISMISSED]: "已忽略",
@@ -331,9 +332,10 @@ function TaskConfirmationCard({
           <Card.Title className="truncate text-sm font-medium">{taskTitle}</Card.Title>
         </div>
         {isActive ? (
-          <Chip className="h-5 min-h-5 px-1.5 text-[11px]" color="accent" size="sm" variant="soft">
-            待验收
-          </Chip>
+          <BoardTaskStatusChip
+            className="h-5 min-h-5 px-1.5 text-[11px]"
+            status={BoardTaskStatus.CONFIRMATION}
+          />
         ) : (
           <CardStatusBadge status={message.cardStatus} />
         )}
@@ -459,9 +461,10 @@ function TaskFailureCard({
           <Card.Title className="truncate text-sm font-medium">{taskTitle}</Card.Title>
         </div>
         {isActive ? (
-          <Chip className="h-5 min-h-5 px-1.5 text-[11px]" color="danger" size="sm" variant="soft">
-            需处理
-          </Chip>
+          <BoardTaskStatusChip
+            className="h-5 min-h-5 px-1.5 text-[11px]"
+            status={BoardTaskStatus.WAITING}
+          />
         ) : (
           <CardStatusBadge status={message.cardStatus} />
         )}

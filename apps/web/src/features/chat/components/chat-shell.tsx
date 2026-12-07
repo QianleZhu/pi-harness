@@ -82,7 +82,15 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
     ...boardTaskListQueryOptions(false),
     enabled: !disableNavigation,
   });
-  useTaskCenterEvents(!disableNavigation);
+  // 调度侧新建的普通会话与手动刷新共用侧栏查询。
+  const refreshSessions = useCallback(() => {
+    const queryKey = sessionQueryKeys.list();
+    if (queryClient.getQueryData(queryKey) === undefined) {
+      void queryClient.cancelQueries({ queryKey });
+    }
+    return queryClient.invalidateQueries({ queryKey });
+  }, [queryClient]);
+  useTaskCenterEvents(!disableNavigation, refreshSessions);
   const boardAttentionCount = useMemo(
     () => (boardTasksQuery.data ?? []).filter(isTaskNeedsAttention).length,
     [boardTasksQuery.data],
@@ -258,11 +266,6 @@ export function ChatShell({ basePath = "", children, disableNavigation = false }
       toast.danger(error instanceof Error ? error.message : "添加工作区失败");
     });
   }, [addWorkspaceMutation]);
-
-  const refreshSessions = useCallback(
-    () => queryClient.invalidateQueries({ queryKey: sessionQueryKeys.list() }),
-    [queryClient],
-  );
 
   const handleRenameThread = useCallback((thread: ChatThread) => {
     setRenameTarget({ kind: "thread", value: thread });

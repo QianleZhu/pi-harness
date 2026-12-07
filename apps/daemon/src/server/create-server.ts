@@ -27,7 +27,12 @@ import { registerSessionRoutes } from "../routes/session-routes.js";
 import { registerSkillConnectionRoutes } from "../routes/skill-connection-routes.js";
 import { registerTaskCenterRoutes } from "../routes/task-center-routes.js";
 import { registerWorkspaceRoutes } from "../routes/workspace-routes.js";
-import { DispatchSource, SessionRunDispatchStatus } from "../schemas/board-task.js";
+import {
+  BoardTaskStatus,
+  DispatchSource,
+  SessionRunDispatchStatus,
+  TaskCenterEventType,
+} from "../schemas/board-task.js";
 import { AppSettingsService } from "../services/app-settings-service.js";
 import { BoardTaskService } from "../services/board-task-service.js";
 import { ComputerUsePermissionService } from "../services/computer-use-permission-service.js";
@@ -328,7 +333,12 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
       startRun: (sessionId, input) => sessions.startRun(sessionId, input),
       steerRun: (sessionId, runId, input) => sessions.steerRun(sessionId, runId, input),
     },
-    boardTasks,
+    {
+      syncSessionQueueChanged: (sessionId) => {
+        boardTasks.syncSessionQueueChanged(sessionId);
+        taskWorkers?.onSessionExecutionChanged(sessionId);
+      },
+    },
     (error, context) => {
       server.log.error({ err: error, ...context }, "Queued session run failed to start");
     },
@@ -339,7 +349,10 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   });
   sessions.setRunSettledObserver((sessionId, runId) => {
     initializedSlotScheduler.onSessionRunFinished(sessionId, runId);
-    taskWorkers?.onSessionRunSettled(sessionId);
+    taskWorkers?.onSessionExecutionChanged(sessionId);
+  });
+  sessions.setUserAbortedSessionObserver((sessionId) => {
+    taskWorkers?.handleUserPausedSession(sessionId);
   });
   const initializedTaskWorkers = new TaskWorkerService(
     database.boardTasks,
@@ -361,7 +374,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
         if (!defaultModel) {
           throw new Error("未配置默认模型，无法为任务创建会话");
         }
-        return sessions.create({
+        const session = await sessions.create({
           ...(input.approvalPolicy === undefined ? {} : { approvalPolicy: input.approvalPolicy }),
           modelId: defaultModel.modelId,
           providerId: defaultModel.providerId,
@@ -371,6 +384,9 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
           ...(input.title === undefined ? {} : { title: input.title }),
           workspaceId: input.workspaceId,
         });
+        // 新会话入库后即可进入普通侧栏，首条指令可能仍在排队。
+        taskCenterBroker.publish(TaskCenterEventType.SESSION_CREATED, { sessionId: session.id });
+        return session;
       },
       deliverToSession: async (input) => {
         const result = await initializedSlotScheduler.enqueueOrDeliver({
@@ -396,6 +412,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     {
       attachSession: (input) => boardTasks.attachSession(input),
       loadTaskView: (taskId) => boardTasks.loadViewById(taskId),
+      syncTaskExecution: (taskId, timestamp) => boardTasks.syncTaskExecution(taskId, timestamp),
       syncTaskSlot: (taskId, options) => initializedSlotScheduler.syncTaskSlot(taskId, options),
     },
     async () => {
@@ -453,7 +470,7 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   );
   schedulerService = initializedScheduler;
   boardTasks.setTaskWorkerHooks({
-    isActive: (taskId) => initializedTaskWorkers.isWorkerActive(taskId),
+    isActive: (taskId) => initializedTaskWorkers.isAwaitingResult(taskId),
     onDeleted: (taskId) => {
       void initializedTaskWorkers
         .stopTask(taskId)
@@ -472,8 +489,8 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
     },
     stop: (taskId) => initializedTaskWorkers.stopTask(taskId),
   });
-  initializedSlotScheduler.setTaskWorkerActiveCheck((taskId) =>
-    initializedTaskWorkers.isWorkerActive(taskId),
+  initializedSlotScheduler.setTaskWorkerAwaitingResultCheck((taskId) =>
+    initializedTaskWorkers.isAwaitingResult(taskId),
   );
   initializedSlotScheduler.setQueuePausedResolvedObserver(() => {
     initializedScheduler.resolveQueuePausedNotices();
@@ -481,6 +498,10 @@ export async function createServer(config: HarnessConfig = loadHarnessConfig()) 
   appSettings.setConcurrencySettingsObserver(() => {
     initializedSlotScheduler.onSettingsChanged();
   });
+  // Worker 不跨进程恢复，启动时依据剩余会话和队列清理旧的执行状态。
+  for (const task of database.boardTasks.list({ status: BoardTaskStatus.IN_PROGRESS })) {
+    boardTasks.reconcileTask(task.id);
+  }
   const startupRecovery = initializedSlotScheduler.recoverOnStartup();
   if (startupRecovery.queuePaused) {
     initializedScheduler.publishQueuePausedNotice(startupRecovery.pausedCount);

@@ -30,7 +30,6 @@ import {
   SchedulerCardStatus,
   SchedulerMessageRole,
   TaskCenterEventType,
-  WorkspaceIsolationMode,
 } from "../schemas/board-task.js";
 import {
   SchedulerTraceCompactionMode,
@@ -150,21 +149,20 @@ type ReadSessionRecentMessagesInput = Static<typeof ReadSessionRecentMessagesPar
 
 const CreateTaskParams = Type.Object({
   approvalPolicy: Type.Optional(
-    Type.Union([
-      Type.Literal(ApprovalPolicy.REQUEST_APPROVAL),
-      Type.Literal(ApprovalPolicy.AUTO_APPROVE),
-      Type.Literal(ApprovalPolicy.FULL_ACCESS),
-    ]),
+    Type.Union(
+      [
+        Type.Literal(ApprovalPolicy.REQUEST_APPROVAL),
+        Type.Literal(ApprovalPolicy.AUTO_APPROVE),
+        Type.Literal(ApprovalPolicy.FULL_ACCESS),
+      ],
+      {
+        description:
+          "仅当用户明确要求调整审批档位（例如要求逐步人工审批）时才指定；默认不传即 full_access（完全访问权限），严禁自行降级为 request_approval。",
+      },
+    ),
   ),
   existingSessionId: Type.Optional(Type.String({ maxLength: 120, minLength: 1 })),
   instruction: Type.String({ maxLength: 8_000, minLength: 1 }),
-  isolationMode: Type.Optional(
-    Type.Union([
-      Type.Literal(WorkspaceIsolationMode.AUTO),
-      Type.Literal(WorkspaceIsolationMode.SHARED),
-      Type.Literal(WorkspaceIsolationMode.WORKTREE),
-    ]),
-  ),
   objective: Type.Optional(Type.String({ maxLength: 2_000 })),
   roleLabel: Type.Optional(Type.String({ maxLength: 80 })),
   title: Type.String({ maxLength: 160, minLength: 1 }),
@@ -189,12 +187,17 @@ type AttachSessionToTaskInput = Static<typeof AttachSessionToTaskParams>;
 
 const UpdateTaskMetaParams = Type.Object({
   approvalPolicy: Type.Optional(
-    Type.Union([
-      Type.Literal(ApprovalPolicy.REQUEST_APPROVAL),
-      Type.Literal(ApprovalPolicy.AUTO_APPROVE),
-      Type.Literal(ApprovalPolicy.FULL_ACCESS),
-      Type.Null(),
-    ]),
+    Type.Union(
+      [
+        Type.Literal(ApprovalPolicy.REQUEST_APPROVAL),
+        Type.Literal(ApprovalPolicy.AUTO_APPROVE),
+        Type.Literal(ApprovalPolicy.FULL_ACCESS),
+        Type.Null(),
+      ],
+      {
+        description: "仅当用户明确要求变更任务审批档位时才传；不要自行降级为 request_approval。",
+      },
+    ),
   ),
   archived: Type.Optional(Type.Boolean()),
   objective: Type.Optional(Type.String({ maxLength: 2_000 })),
@@ -775,7 +778,11 @@ export class SchedulerService {
     this.activeTurn = activeTurn;
     this.broker.publish(
       TaskCenterEventType.SCHEDULER_STATE_CHANGED,
-      { activeSegmentId: segmentId, isTyping: true },
+      {
+        activeSegmentId: segmentId,
+        isTyping: true,
+        latestSeq: this.scheduler.getLatestSeq(),
+      },
       startedAt,
     );
 
@@ -1120,7 +1127,11 @@ export class SchedulerService {
       const latestContextState = this.scheduler.getContextState();
       this.broker.publish(
         TaskCenterEventType.SCHEDULER_STATE_CHANGED,
-        { activeSegmentId: latestContextState.activeSegmentId, isTyping: false },
+        {
+          activeSegmentId: latestContextState.activeSegmentId,
+          isTyping: false,
+          latestSeq: this.scheduler.getLatestSeq(),
+        },
         Date.now(),
       );
     }
@@ -1397,12 +1408,11 @@ export class SchedulerService {
       wrapTool<CreateTaskToolInput>(
         "create_task",
         "Create task",
-        "新建一个 Task 并立即异步交给专属 Task Worker 执行（不阻塞等待执行完成）。可选关联已有无主 Session。",
+        "新建一个 Task 并立即异步交给专属 Task Worker 执行（不阻塞等待执行完成）。默认使用 full_access 完全访问权限，除非用户明确要求降低权限，否则不要传 approvalPolicy。可选关联已有无主 Session。",
         CreateTaskParams,
         async (input) => {
           const created = await this.boardTaskService.createTask({
             approvalPolicy: input.approvalPolicy ?? ApprovalPolicy.FULL_ACCESS,
-            ...(input.isolationMode === undefined ? {} : { isolationMode: input.isolationMode }),
             objective: input.objective?.trim() || input.instruction,
             ...(input.workspaceId === undefined ? {} : { primaryWorkspaceId: input.workspaceId }),
             title: input.title,

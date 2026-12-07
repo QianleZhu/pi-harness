@@ -23,6 +23,7 @@ export interface TaskSessionRecord {
   createdAt: number;
   executionStatus: TaskSessionExecutionStatus;
   isReadOnlyHint: boolean;
+  isUserPaused: boolean;
   lastReportArtifacts: readonly string[] | null;
   lastReportOutcome: TaskReportOutcome | null;
   lastRunResult: TaskSessionRunResult | null;
@@ -41,6 +42,7 @@ export interface CreateTaskSessionRecord {
   createdAt: number;
   executionStatus?: TaskSessionExecutionStatus;
   isReadOnlyHint?: boolean;
+  isUserPaused?: boolean;
   lastReportArtifacts?: readonly string[] | null;
   lastReportOutcome?: TaskReportOutcome | null;
   lastRunResult?: TaskSessionRunResult | null;
@@ -57,6 +59,7 @@ export interface CreateTaskSessionRecord {
 export interface UpdateTaskSessionRecord {
   executionStatus?: TaskSessionExecutionStatus;
   isReadOnlyHint?: boolean;
+  isUserPaused?: boolean;
   lastReportArtifacts?: readonly string[] | null;
   lastReportOutcome?: TaskReportOutcome | null;
   lastRunResult?: TaskSessionRunResult | null;
@@ -110,6 +113,7 @@ function mapTaskSession(row: DatabaseRow): TaskSessionRecord {
     createdAt: readInteger(row, "created_at"),
     executionStatus,
     isReadOnlyHint: readBooleanFlag(row, "is_read_only_hint"),
+    isUserPaused: readBooleanFlag(row, "is_user_paused"),
     lastReportArtifacts: readNullableStringArrayJson(row, "last_report_artifacts_json"),
     lastReportOutcome,
     lastRunResult: readLastRunResult(row),
@@ -132,17 +136,18 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
     this.database
       .prepare(
         `INSERT INTO task_sessions (
-           task_id, session_id, role_label, is_read_only_hint,
+           task_id, session_id, role_label, is_read_only_hint, is_user_paused,
            latest_run_id, execution_status, last_report_outcome, last_report_artifacts_json,
            last_run_result_json, pending_worker_review,
            summary, summary_source, summary_updated_at, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.taskId,
         record.sessionId,
         record.roleLabel ?? null,
         Number(record.isReadOnlyHint ?? false),
+        Number(record.isUserPaused ?? false),
         record.latestRunId ?? null,
         record.executionStatus ?? TaskSessionExecutionStatus.IDLE,
         record.lastReportOutcome ?? null,
@@ -232,6 +237,7 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
         `UPDATE task_sessions SET
            role_label = ?,
            is_read_only_hint = ?,
+           is_user_paused = ?,
            latest_run_id = ?,
            execution_status = ?,
            last_report_outcome = ?,
@@ -247,6 +253,7 @@ export class SqliteTaskSessionRepository implements TaskSessionRepository {
       .run(
         input.roleLabel === undefined ? current.roleLabel : input.roleLabel,
         Number(input.isReadOnlyHint ?? current.isReadOnlyHint),
+        Number(input.isUserPaused ?? current.isUserPaused),
         input.latestRunId === undefined ? current.latestRunId : input.latestRunId,
         input.executionStatus ?? current.executionStatus,
         input.lastReportOutcome === undefined ? current.lastReportOutcome : input.lastReportOutcome,

@@ -1,4 +1,8 @@
-import { type InfiniteData, infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import {
+  mergeSchedulerMessageHistory,
+  type SchedulerMessageHistory,
+} from "../utils/scheduler-message-cache";
 import {
   getSchedulerMemoryOverview,
   getSchedulerState,
@@ -33,7 +37,7 @@ export const schedulerMessagesInfiniteQueryOptions = () =>
   infiniteQueryOptions<
     SchedulerMessagePage,
     Error,
-    InfiniteData<SchedulerMessagePage, number | undefined>,
+    SchedulerMessageHistory,
     ReturnType<typeof schedulerQueryKeys.messages>,
     number | undefined
   >({
@@ -49,6 +53,7 @@ export const schedulerMessagesInfiniteQueryOptions = () =>
         signal,
       ),
     queryKey: schedulerQueryKeys.messages(),
+    structuralSharing: mergeSchedulerMessageHistory,
   });
 
 export const schedulerTraceDatesQueryOptions = () =>

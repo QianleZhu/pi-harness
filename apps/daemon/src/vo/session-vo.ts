@@ -6,7 +6,6 @@ import { type Static, Type } from "typebox";
 import {
   DispatchDeliveryMode,
   SessionRunDispatchStatus,
-  WorktreeState,
 } from "../schemas/board-task.js";
 import { DispatchQueueItemVoSchema } from "./dispatch-queue-vo.js";
 
@@ -50,16 +49,6 @@ export const SessionVoSchema = Type.Object({
   updatedAt: Type.Integer({ minimum: 0 }),
   workspaceId: Type.String({ minLength: 1 }),
   workspaceRoot: Type.String({ minLength: 1 }),
-  worktreeBaseRef: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
-  worktreeBranch: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
-  worktreePath: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
-  worktreeState: Type.Union([
-    Type.Literal(WorktreeState.NONE),
-    Type.Literal(WorktreeState.ACTIVE),
-    Type.Literal(WorktreeState.MERGED),
-    Type.Literal(WorktreeState.CONFLICT),
-    Type.Literal(WorktreeState.CLEANED),
-  ]),
 });
 
 export type SessionVo = Static<typeof SessionVoSchema>;

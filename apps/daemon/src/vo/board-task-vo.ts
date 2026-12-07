@@ -6,8 +6,6 @@ import {
   TaskReportOutcome,
   TaskSessionExecutionStatus,
   TaskSessionSummarySource,
-  WorkspaceIsolationMode,
-  WorktreeState,
 } from "../schemas/board-task.js";
 import { type DispatchQueueItemVo, DispatchQueueItemVoSchema } from "./dispatch-queue-vo.js";
 import { PendingToolApprovalVoSchema, PendingUserInputVoSchema } from "./session-vo.js";
@@ -35,23 +33,15 @@ const TaskAttentionKindVoSchema = Type.Union([
   Type.Literal(TaskAttentionKind.CONFIRMATION),
 ]);
 
-const WorkspaceIsolationModeVoSchema = Type.Union([
-  Type.Literal(WorkspaceIsolationMode.AUTO),
-  Type.Literal(WorkspaceIsolationMode.SHARED),
-  Type.Literal(WorkspaceIsolationMode.WORKTREE),
-]);
-
-const WorktreeStateVoSchema = Type.Union([
-  Type.Literal(WorktreeState.NONE),
-  Type.Literal(WorktreeState.ACTIVE),
-  Type.Literal(WorktreeState.MERGED),
-  Type.Literal(WorktreeState.CONFLICT),
-  Type.Literal(WorktreeState.CLEANED),
+const TaskProgressSchema = Type.Union([
+  Type.Object({ completed: Type.Integer({ minimum: 0 }), total: Type.Integer({ minimum: 0 }) }),
+  Type.Null(),
 ]);
 
 export const TaskSessionVoSchema = Type.Object({
   approvalPolicy: NullableApprovalPolicyVoSchema,
   createdAt: Type.Integer({ minimum: 0 }),
+  currentStep: Type.Union([Type.String(), Type.Null()]),
   effectiveApprovalPolicy: ApprovalPolicyDtoSchema,
   executionStatus: Type.Union([
     Type.Literal(TaskSessionExecutionStatus.IDLE),
@@ -64,6 +54,7 @@ export const TaskSessionVoSchema = Type.Object({
     Type.Literal(TaskSessionExecutionStatus.ABORTED),
   ]),
   isReadOnlyHint: Type.Boolean(),
+  isUserPaused: Type.Boolean(),
   isWorkspaceRemoved: Type.Boolean(),
   lastReportArtifacts: Type.Union([Type.Array(Type.String()), Type.Null()]),
   lastReportOutcome: Type.Union([
@@ -75,6 +66,7 @@ export const TaskSessionVoSchema = Type.Object({
   latestRunId: Type.Union([Type.String({ format: "uuid" }), Type.Null()]),
   pendingApprovalCount: Type.Integer({ minimum: 0 }),
   pendingInputCount: Type.Integer({ minimum: 0 }),
+  progress: TaskProgressSchema,
   queueCount: Type.Integer({ minimum: 0 }),
   roleLabel: Type.Union([Type.String(), Type.Null()]),
   sessionId: Type.String({ format: "uuid" }),
@@ -90,8 +82,6 @@ export const TaskSessionVoSchema = Type.Object({
   updatedAt: Type.Integer({ minimum: 0 }),
   workspaceId: Type.String({ format: "uuid" }),
   workspaceName: Type.String({ minLength: 1 }),
-  worktreeBranch: Type.Union([Type.String(), Type.Null()]),
-  worktreeState: WorktreeStateVoSchema,
 });
 export type TaskSessionVo = Static<typeof TaskSessionVoSchema>;
 
@@ -105,16 +95,12 @@ export const BoardTaskVoSchema = Type.Object({
   currentStep: Type.Union([Type.String(), Type.Null()]),
   fileChangeCount: Type.Integer({ minimum: 0 }),
   id: Type.String({ format: "uuid" }),
-  isolationMode: WorkspaceIsolationModeVoSchema,
   isTitleLocked: Type.Boolean(),
   objective: Type.String(),
   pendingApprovalCount: Type.Integer({ minimum: 0 }),
   pendingInputCount: Type.Integer({ minimum: 0 }),
   primaryWorkspaceId: Type.Union([Type.String({ format: "uuid" }), Type.Null()]),
-  progress: Type.Union([
-    Type.Object({ completed: Type.Integer({ minimum: 0 }), total: Type.Integer({ minimum: 0 }) }),
-    Type.Null(),
-  ]),
+  progress: TaskProgressSchema,
   queueCount: Type.Integer({ minimum: 0 }),
   sessions: Type.Array(TaskSessionVoSchema),
   status: BoardTaskStatusVoSchema,

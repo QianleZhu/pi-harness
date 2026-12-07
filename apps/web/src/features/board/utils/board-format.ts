@@ -1,7 +1,9 @@
 import type { InputRequestedData } from "@pi-harness/agent-runtime/harness-event";
 import { UserInputRequestKind } from "@pi-harness/agent-runtime/user-input";
 import { isPlainObject } from "es-toolkit";
+import type { BoardTask } from "../api/board-task-api";
 import {
+  BOARD_TASK_STATUS_LABELS,
   BoardTaskStatus,
   SchedulerMemoryStatus,
   TaskSessionExecutionStatus,
@@ -9,20 +11,29 @@ import {
 
 export type HeroUiChipColor = "accent" | "danger" | "default" | "success" | "warning";
 
-export function getBoardTaskStatusColor(status: BoardTaskStatus): HeroUiChipColor {
-  switch (status) {
-    case BoardTaskStatus.IN_PROGRESS:
-      return "accent";
-    case BoardTaskStatus.WAITING:
-      return "warning";
-    case BoardTaskStatus.CONFIRMATION:
-      return "accent";
-    case BoardTaskStatus.COMPLETED:
-      return "success";
-    case BoardTaskStatus.QUEUED:
-    case BoardTaskStatus.PENDING:
-      return "default";
+const BOARD_TASK_SUMMARIZING_STATUS = "summarizing";
+type BoardTaskDisplayStatus = BoardTaskStatus | typeof BOARD_TASK_SUMMARIZING_STATUS;
+
+/** 区分 Session 执行与 Worker 在回收会话结果后继续汇总的阶段。 */
+export function getBoardTaskDisplayStatus(task: BoardTask): BoardTaskDisplayStatus {
+  if (
+    task.status === BoardTaskStatus.IN_PROGRESS &&
+    task.queueCount === 0 &&
+    task.sessions.some((session) => session.executionStatus === TaskSessionExecutionStatus.READY) &&
+    task.sessions.every(
+      (session) =>
+        session.executionStatus === TaskSessionExecutionStatus.READY ||
+        session.executionStatus === TaskSessionExecutionStatus.IDLE,
+    )
+  ) {
+    return BOARD_TASK_SUMMARIZING_STATUS;
   }
+  return task.status;
+}
+
+/** 使用相同的展示状态生成标签文案，避免汇总阶段仍沿用执行中的样式。 */
+export function getBoardTaskStatusLabel(status: BoardTaskDisplayStatus): string {
+  return status === BOARD_TASK_SUMMARIZING_STATUS ? "汇总中" : BOARD_TASK_STATUS_LABELS[status];
 }
 
 export function getTaskSessionStatusColor(status: TaskSessionExecutionStatus): HeroUiChipColor {

@@ -289,6 +289,9 @@ export class SessionService {
   private readonly backgroundTasks = new Set<Promise<void>>();
   private onRunSettled: ((sessionId: SessionId, runId: RunId) => void) | null =
     null;
+  private onUserAbortedSession:
+    | ((sessionId: SessionId, runId: RunId) => void)
+    | null = null;
   private readonly indexedSearchRevisions = new Map<SessionId, number>();
   private readonly searchIndexUpdates = new Map<
     SessionId,
@@ -319,6 +322,12 @@ export class SessionService {
     observer: (sessionId: SessionId, runId: RunId) => void,
   ): void {
     this.onRunSettled = observer;
+  }
+
+  public setUserAbortedSessionObserver(
+    observer: (sessionId: SessionId, runId: RunId) => void,
+  ): void {
+    this.onUserAbortedSession = observer;
   }
 
   public async create(input: CreateSessionInput): Promise<SessionRecord> {
@@ -1025,6 +1034,7 @@ export class SessionService {
         "活动 Run 不存在",
       );
     }
+    this.onUserAbortedSession?.(sessionId, runId);
   }
 
   public async followUpRun(

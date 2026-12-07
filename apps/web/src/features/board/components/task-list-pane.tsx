@@ -2,17 +2,17 @@
 
 import { EmptyState } from "@agile-avocation/ui-pro/empty-state";
 import { CircleExclamation, Folder, FolderFlows } from "@gravity-ui/icons";
-import { Button, Chip, ScrollShadow, SearchField, Spinner } from "@heroui/react";
+import { Button, ScrollShadow, SearchField, Spinner } from "@heroui/react";
 import { useMemo } from "react";
 import { ToggleButton, ToggleButtonGroup } from "react-aria-components";
 import type { BoardTask } from "../api/board-task-api";
 import {
-  BOARD_TASK_STATUS_LABELS,
   BoardTaskStatus,
   isTaskNeedsAttention,
   TaskListFilter,
 } from "../constants/board-task";
-import { formatRelativeTimestamp, getBoardTaskStatusColor } from "../utils/board-format";
+import { formatRelativeTimestamp } from "../utils/board-format";
+import { BoardTaskStatusChip } from "./board-task-status-chip";
 
 const FILTER_ITEMS: readonly { id: TaskListFilter; label: string }[] = [
   { id: TaskListFilter.ALL, label: "全部" },
@@ -166,7 +166,6 @@ export function TaskListPane({
           <ul className="flex flex-col gap-1 p-2">
             {filteredTasks.map((task) => {
               const isSelected = task.id === selectedTaskId;
-              const statusColor = getBoardTaskStatusColor(task.status);
               const previewText =
                 task.attentionReason ?? task.summary ?? task.currentStep ?? task.objective;
 
@@ -191,14 +190,10 @@ export function TaskListPane({
                       >
                         {task.title}
                       </span>
-                      <Chip
+                      <BoardTaskStatusChip
                         className="h-5 min-h-5 shrink-0 px-1.5 text-[11px]"
-                        color={statusColor}
-                        size="sm"
-                        variant="soft"
-                      >
-                        {BOARD_TASK_STATUS_LABELS[task.status]}
-                      </Chip>
+                        task={task}
+                      />
                     </div>
 
                     {previewText ? (

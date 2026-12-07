@@ -1,20 +1,11 @@
 "use client";
 
 import { Tabs, toast } from "@heroui/react";
-import {
-  useInfiniteQuery,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { ChatNavbarActions } from "../../chat";
-import {
-  reopenBoardTask,
-  retryBoardTask,
-  updateBoardTask,
-} from "../api/board-task-api";
+import { reopenBoardTask, retryBoardTask, updateBoardTask } from "../api/board-task-api";
 import {
   boardTaskDetailQueryOptions,
   boardTaskListQueryOptions,
@@ -27,11 +18,14 @@ import {
   sendSchedulerMessage,
 } from "../api/scheduler-api";
 import {
-  schedulerMemoryOverviewQueryOptions,
   schedulerMessagesInfiniteQueryOptions,
+  schedulerQueryKeys,
   schedulerStateQueryOptions,
 } from "../api/scheduler-queries";
-import { upsertSchedulerMessageInCache } from "../api/use-task-center-events";
+import {
+  ensureTaskCenterStreamConnected,
+  upsertSchedulerMessageInCache,
+} from "../api/use-task-center-events";
 import { SchedulerImPane } from "../components/scheduler-im-pane";
 import { SchedulerMemoryView } from "../components/scheduler-memory-view";
 import { SchedulerTraceView } from "../components/scheduler-trace-view";
@@ -47,9 +41,7 @@ import {
 
 export interface BoardPageProps {
   onSearchChange: (
-    updater:
-      | Partial<BoardRouteSearch>
-      | ((prev: BoardRouteSearch) => BoardRouteSearch),
+    updater: Partial<BoardRouteSearch> | ((prev: BoardRouteSearch) => BoardRouteSearch),
     replace?: boolean,
   ) => void;
   search: BoardRouteSearch;
@@ -64,9 +56,7 @@ type MobileChatPane = (typeof MobileChatPane)[keyof typeof MobileChatPane];
 export function BoardPage({ onSearchChange, search }: BoardPageProps) {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const [mobileChatPane, setMobileChatPane] = useState<MobileChatPane>(
-    MobileChatPane.IM,
-  );
+  const [mobileChatPane, setMobileChatPane] = useState<MobileChatPane>(MobileChatPane.IM);
 
   const taskFilter = search.status ?? TaskListFilter.ALL;
   const searchQueryText = search.q ?? "";
@@ -77,23 +67,21 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
     ...boardTaskDetailQueryOptions(selectedTaskId ?? ""),
     enabled: search.view === BoardViewMode.CHAT && selectedTaskId !== null,
   });
-  const schedulerStateQuery = useQuery(schedulerStateQueryOptions());
-  const messagesQuery = useInfiniteQuery(
-    schedulerMessagesInfiniteQueryOptions(),
-  );
-  const memoryOverviewQuery = useQuery(schedulerMemoryOverviewQueryOptions());
+  const schedulerStateQuery = useQuery({
+    ...schedulerStateQueryOptions(),
+    refetchInterval: (query) => (query.state.data?.isTyping ? 3_000 : false),
+  });
+  const messagesQuery = useInfiniteQuery(schedulerMessagesInfiniteQueryOptions());
 
   const tasks = tasksQuery.data ?? [];
-  const assistantName = " Agent 助手";
+  const assistantName = "Agent 助手";
 
   const selectedTaskSummary = useMemo(
-    () =>
-      selectedTaskId
-        ? (tasks.find((task) => task.id === selectedTaskId) ?? null)
-        : null,
+    () => (selectedTaskId ? (tasks.find((task) => task.id === selectedTaskId) ?? null) : null),
     [selectedTaskId, tasks],
   );
-  const selectedTask = detailQuery.data ?? selectedTaskSummary;
+  // 详情已在列表中可见时，共用列表刚收到的状态与会话进度。
+  const selectedTask = selectedTaskSummary ?? detailQuery.data ?? null;
 
   const messages = useMemo(() => {
     const pages = messagesQuery.data?.pages ?? [];
@@ -110,13 +98,16 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
     mutationFn: sendSchedulerMessage,
     onSuccess: (created) => {
       upsertSchedulerMessageInCache(queryClient, created);
+      // 处理状态由 daemon 提供，HTTP 回执可能晚于调度回复和结束事件。
+      void queryClient.invalidateQueries({ queryKey: schedulerQueryKeys.state() });
+      ensureTaskCenterStreamConnected();
     },
   });
 
   const dismissCardMutation = useMutation({
     mutationFn: dismissSchedulerCard,
     onSuccess: (updated) => {
-      upsertSchedulerMessageInCache(queryClient, updated);
+      upsertSchedulerMessageInCache(queryClient, updated, true);
     },
   });
 
@@ -127,9 +118,7 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
         queryKey: dispatchQueueQueryKeys.all,
       });
       toast.success(
-        result.resumedCount > 0
-          ? `已恢复 ${result.resumedCount} 条待执行消息`
-          : "队列已恢复",
+        result.resumedCount > 0 ? `已恢复 ${result.resumedCount} 条待执行消息` : "队列已恢复",
       );
     },
     onError: (error: unknown) => {
@@ -138,13 +127,10 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
   });
 
   const completeTaskMutation = useMutation({
-    mutationFn: (taskId: string) =>
-      updateBoardTask(taskId, { status: BoardTaskStatus.COMPLETED }),
-    onSuccess: (_, taskId) => {
+    mutationFn: (taskId: string) => updateBoardTask(taskId, { status: BoardTaskStatus.COMPLETED }),
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.all });
-      void queryClient.invalidateQueries({
-        queryKey: boardTaskQueryKeys.detail(taskId),
-      });
+      void queryClient.invalidateQueries({ queryKey: schedulerQueryKeys.messages() });
       toast.success("任务已确认完成");
     },
     onError: (error: unknown) => {
@@ -157,6 +143,7 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
       reopenBoardTask(taskId, { prompt }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.all });
+      void queryClient.invalidateQueries({ queryKey: schedulerQueryKeys.messages() });
       toast.success("已提交打回修改");
     },
   });
@@ -165,6 +152,7 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
     mutationFn: (taskId: string) => retryBoardTask(taskId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: boardTaskQueryKeys.all });
+      void queryClient.invalidateQueries({ queryKey: schedulerQueryKeys.messages() });
       toast.success("已重新派发任务");
     },
   });
@@ -209,10 +197,7 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
                 Trace
                 <Tabs.Indicator />
               </Tabs.Tab>
-              <Tabs.Tab
-                className="h-7 px-2.5 text-xs"
-                id={BoardViewMode.MEMORY}
-              >
+              <Tabs.Tab className="h-7 px-2.5 text-xs" id={BoardViewMode.MEMORY}>
                 记忆
                 <Tabs.Indicator />
               </Tabs.Tab>
@@ -231,30 +216,18 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
                   selectedKey={mobileChatPane}
                   variant="primary"
                   onSelectionChange={(key) => {
-                    if (
-                      key === MobileChatPane.IM ||
-                      key === MobileChatPane.TASKS
-                    ) {
+                    if (key === MobileChatPane.IM || key === MobileChatPane.TASKS) {
                       setMobileChatPane(key);
                     }
                   }}
                 >
                   <Tabs.ListContainer>
-                    <Tabs.List
-                      aria-label="切换移动端任务中心面板"
-                      className="p-0.5"
-                    >
-                      <Tabs.Tab
-                        className="h-7 px-3 text-xs"
-                        id={MobileChatPane.IM}
-                      >
+                    <Tabs.List aria-label="切换移动端任务中心面板" className="p-0.5">
+                      <Tabs.Tab className="h-7 px-3 text-xs" id={MobileChatPane.IM}>
                         调度对话
                         <Tabs.Indicator />
                       </Tabs.Tab>
-                      <Tabs.Tab
-                        className="h-7 px-3 text-xs"
-                        id={MobileChatPane.TASKS}
-                      >
+                      <Tabs.Tab className="h-7 px-3 text-xs" id={MobileChatPane.TASKS}>
                         任务列表（{tasks.length}）
                         <Tabs.Indicator />
                       </Tabs.Tab>
@@ -267,16 +240,13 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <div
                 className={`h-full min-h-0 w-full md:block md:w-[310px] md:shrink-0 lg:w-[340px] ${
-                  selectedTaskId === null &&
-                  mobileChatPane === MobileChatPane.TASKS
+                  selectedTaskId === null && mobileChatPane === MobileChatPane.TASKS
                     ? "block"
                     : "hidden"
                 }`}
               >
                 <TaskListPane
-                  errorMessage={
-                    tasksQuery.isError ? tasksQuery.error.message : null
-                  }
+                  errorMessage={tasksQuery.isError ? tasksQuery.error.message : null}
                   filter={taskFilter}
                   isLoading={tasksQuery.isPending}
                   searchQuery={searchQueryText}
@@ -314,24 +284,21 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
 
               <div
                 className={`h-full min-h-0 min-w-0 flex-1 md:block ${
-                  selectedTaskId !== null ||
-                  mobileChatPane === MobileChatPane.IM
+                  selectedTaskId !== null || mobileChatPane === MobileChatPane.IM
                     ? "block"
                     : "hidden"
                 }`}
               >
                 {selectedTaskId !== null ? (
                   <TaskDetailPane
-                    errorMessage={
-                      detailQuery.isError ? detailQuery.error.message : null
-                    }
+                    errorMessage={detailQuery.isError ? detailQuery.error.message : null}
                     isCompleting={completeTaskMutation.isPending}
                     isLoading={detailQuery.isPending}
+                    isResuming={retryTaskMutation.isPending}
                     task={selectedTask}
                     onBack={handleCloseTask}
                     onComplete={() => {
-                      if (selectedTask)
-                        completeTaskMutation.mutate(selectedTask.id);
+                      if (selectedTask) completeTaskMutation.mutate(selectedTask.id);
                     }}
                     onOpenSession={(sessionId) => {
                       void router.navigate({
@@ -339,11 +306,15 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
                         to: "/$chatId",
                       });
                     }}
+                    onResume={() => {
+                      if (selectedTask) retryTaskMutation.mutate(selectedTask.id);
+                    }}
                     onRetryLoad={() => void detailQuery.refetch()}
                   />
                 ) : (
                   <SchedulerImPane
                     assistantName={assistantName}
+                    errorMessage={messagesQuery.isError ? "无法加载调度消息" : null}
                     hasMoreMessages={Boolean(messagesQuery.hasNextPage)}
                     isFetchingMore={messagesQuery.isFetchingNextPage}
                     isLoading={messagesQuery.isPending}
@@ -358,10 +329,7 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
                       await dismissCardMutation.mutateAsync(messageId);
                     }}
                     onLoadMore={() => {
-                      if (
-                        messagesQuery.hasNextPage &&
-                        !messagesQuery.isFetchingNextPage
-                      ) {
+                      if (messagesQuery.hasNextPage && !messagesQuery.isFetchingNextPage) {
                         void messagesQuery.fetchNextPage();
                       }
                     }}
@@ -372,6 +340,7 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
                     onResumeQueue={async () => {
                       await resumeQueueMutation.mutateAsync();
                     }}
+                    onRetryLoad={() => void messagesQuery.refetch()}
                     onRetryTask={async (taskId) => {
                       await retryTaskMutation.mutateAsync(taskId);
                     }}
@@ -394,9 +363,7 @@ export function BoardPage({ onSearchChange, search }: BoardPageProps) {
         ) : search.view === BoardViewMode.TRACE ? (
           <SchedulerTraceView
             selectedDate={search.date}
-            onDateChange={(nextDate) =>
-              onSearchChange((prev) => ({ ...prev, date: nextDate }))
-            }
+            onDateChange={(nextDate) => onSearchChange((prev) => ({ ...prev, date: nextDate }))}
             onOpenTask={handleOpenTask}
           />
         ) : (

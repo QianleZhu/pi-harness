@@ -4,9 +4,7 @@ import {
   type BoardTaskStatus,
   isBoardTaskStatus,
   isTaskAttentionKind,
-  isWorkspaceIsolationMode,
   type TaskAttentionKind,
-  WorkspaceIsolationMode,
 } from "../schemas/board-task.js";
 import {
   type DatabaseRow,
@@ -26,7 +24,6 @@ export interface BoardTaskRecord {
   completedAt: number | null;
   createdAt: number;
   id: string;
-  isolationMode: WorkspaceIsolationMode;
   isTitleLocked: boolean;
   objective: string;
   primaryWorkspaceId: string | null;
@@ -44,7 +41,6 @@ export interface CreateBoardTaskRecord {
   completedAt?: number | null;
   createdAt: number;
   id: string;
-  isolationMode?: WorkspaceIsolationMode;
   isTitleLocked?: boolean;
   objective: string;
   primaryWorkspaceId?: string | null;
@@ -60,7 +56,6 @@ export interface UpdateBoardTaskRecord {
   attentionKind?: TaskAttentionKind | null;
   attentionReason?: string | null;
   completedAt?: number | null;
-  isolationMode?: WorkspaceIsolationMode;
   isTitleLocked?: boolean;
   objective?: string;
   primaryWorkspaceId?: string | null;
@@ -100,10 +95,6 @@ function mapBoardTask(row: DatabaseRow): BoardTaskRecord {
   if (approvalPolicy !== null && !isApprovalPolicy(approvalPolicy)) {
     throw new Error("Invalid database value for approval_policy");
   }
-  const isolationMode = readString(row, "isolation_mode");
-  if (!isWorkspaceIsolationMode(isolationMode)) {
-    throw new Error("Invalid database value for isolation_mode");
-  }
 
   return {
     approvalPolicy,
@@ -113,7 +104,6 @@ function mapBoardTask(row: DatabaseRow): BoardTaskRecord {
     completedAt: readNullableInteger(row, "completed_at"),
     createdAt: readInteger(row, "created_at"),
     id: readString(row, "id"),
-    isolationMode,
     isTitleLocked: readBooleanFlag(row, "is_title_locked"),
     objective: readString(row, "objective"),
     primaryWorkspaceId: readNullableString(row, "primary_workspace_id"),
@@ -133,9 +123,9 @@ export class SqliteBoardTaskRepository implements BoardTaskRepository {
       .prepare(
         `INSERT INTO board_tasks (
            id, title, is_title_locked, objective, primary_workspace_id,
-           status, attention_kind, attention_reason, approval_policy, isolation_mode,
+           status, attention_kind, attention_reason, approval_policy,
            summary, summary_updated_at, created_at, updated_at, completed_at, archived_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
       )
       .run(
         task.id,
@@ -147,7 +137,6 @@ export class SqliteBoardTaskRepository implements BoardTaskRepository {
         task.attentionKind ?? null,
         task.attentionReason ?? null,
         task.approvalPolicy ?? null,
-        task.isolationMode ?? WorkspaceIsolationMode.AUTO,
         task.summary ?? "",
         task.summaryUpdatedAt ?? null,
         task.createdAt,
@@ -291,7 +280,6 @@ export class SqliteBoardTaskRepository implements BoardTaskRepository {
            attention_kind = ?,
            attention_reason = ?,
            approval_policy = ?,
-           isolation_mode = ?,
            summary = ?,
            summary_updated_at = ?,
            updated_at = ?,
@@ -310,7 +298,6 @@ export class SqliteBoardTaskRepository implements BoardTaskRepository {
         input.attentionKind === undefined ? current.attentionKind : input.attentionKind,
         input.attentionReason === undefined ? current.attentionReason : input.attentionReason,
         input.approvalPolicy === undefined ? current.approvalPolicy : input.approvalPolicy,
-        input.isolationMode ?? current.isolationMode,
         input.summary ?? current.summary,
         input.summaryUpdatedAt === undefined ? current.summaryUpdatedAt : input.summaryUpdatedAt,
         input.updatedAt,

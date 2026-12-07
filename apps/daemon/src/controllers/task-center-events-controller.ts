@@ -15,6 +15,11 @@ function writeTaskCenterEvent(response: ServerResponse, event: TaskCenterEvent):
   response.write(`data: ${JSON.stringify(event)}\n\n`);
 }
 
+function writeConnected(response: ServerResponse, currentSeq: number): void {
+  response.write("event: connected\n");
+  response.write(`data: ${JSON.stringify({ currentSeq })}\n\n`);
+}
+
 function writeSnapshotRequired(
   response: ServerResponse,
   currentSeq: number,
@@ -111,6 +116,8 @@ export class TaskCenterEventsController {
       pendingLiveEvents.sort((left, right) => left.seq - right.seq);
       for (const event of pendingLiveEvents) send(event);
       pendingLiveEvents.length = 0;
+      // 客户端在重放结束后请求快照，补回当前连接基线之前的变化。
+      writeConnected(reply.raw, lastSentSeq);
 
       heartbeat = setInterval(() => {
         if (isClosed) return;
@@ -121,8 +128,17 @@ export class TaskCenterEventsController {
         }
       }, SSE_HEARTBEAT_INTERVAL_MS);
       heartbeat.unref();
-      request.raw.once("close", close);
-      await new Promise<void>((resolve) => request.raw.once("close", resolve));
+      await new Promise<void>((resolve) => {
+        const handleClose = () => {
+          close();
+          resolve();
+        };
+        request.raw.once("close", handleClose);
+        reply.raw.once("close", handleClose);
+        if (request.raw.destroyed || reply.raw.destroyed) {
+          handleClose();
+        }
+      });
     } catch (error: unknown) {
       unsubscribe();
       if (!reply.raw.headersSent) {

@@ -7,8 +7,6 @@ import {
   BoardTaskListQueryDtoSchema,
   type BoardTaskParamsDto,
   BoardTaskParamsDtoSchema,
-  type DeleteBoardTaskQueryDto,
-  DeleteBoardTaskQueryDtoSchema,
   type ReopenBoardTaskDto,
   ReopenBoardTaskDtoSchema,
   type RetryBoardTaskDto,
@@ -56,17 +54,13 @@ export async function registerBoardTaskRoutes(
     handler: controller.get,
   });
 
-  server.delete<{ Params: BoardTaskParamsDto; Querystring: DeleteBoardTaskQueryDto }>(
-    "/api/board-tasks/:taskId",
-    {
-      schema: {
-        params: BoardTaskParamsDtoSchema,
-        querystring: DeleteBoardTaskQueryDtoSchema,
-        response: { 204: Type.Null(), ...errors },
-      },
-      handler: controller.remove,
+  server.delete<{ Params: BoardTaskParamsDto }>("/api/board-tasks/:taskId", {
+    schema: {
+      params: BoardTaskParamsDtoSchema,
+      response: { 204: Type.Null(), ...errors },
     },
-  );
+    handler: controller.remove,
+  });
 
   server.patch<{ Body: UpdateBoardTaskDto; Params: BoardTaskParamsDto }>(
     "/api/board-tasks/:taskId",

@@ -7,38 +7,40 @@ import {
   Check,
   CircleExclamation,
   Folder,
+  Play,
 } from "@gravity-ui/icons";
 import { Alert, Button, Card, Chip, ScrollShadow, Spinner } from "@heroui/react";
 import type { BoardTask, BoardTaskDetail } from "../api/board-task-api";
 import {
-  BOARD_TASK_STATUS_LABELS,
   BoardTaskStatus,
   TASK_SESSION_STATUS_LABELS,
 } from "../constants/board-task";
-import {
-  formatRelativeTimestamp,
-  getBoardTaskStatusColor,
-  getTaskSessionStatusColor,
-} from "../utils/board-format";
+import { formatRelativeTimestamp, getTaskSessionStatusColor } from "../utils/board-format";
+import { BoardTaskStatusChip } from "./board-task-status-chip";
 
 export interface TaskDetailPaneProps {
   errorMessage?: string | null;
   isCompleting: boolean;
   isLoading: boolean;
+  isResuming?: boolean;
   onBack: () => void;
   onComplete: () => void;
   onOpenSession: (sessionId: string) => void;
+  onResume?: () => void;
   onRetryLoad: () => void;
   task: BoardTaskDetail | BoardTask | null;
 }
 
+/** 展示实时任务状态与每个关联会话的最近一轮执行进度。 */
 export function TaskDetailPane({
   errorMessage,
   isCompleting,
   isLoading,
+  isResuming = false,
   onBack,
   onComplete,
   onOpenSession,
+  onResume,
   onRetryLoad,
   task,
 }: TaskDetailPaneProps) {
@@ -78,7 +80,10 @@ export function TaskDetailPane({
 
   if (!task) return null;
 
-  const isCompleted = task.status === BoardTaskStatus.COMPLETED;
+  const canComplete = task.status === BoardTaskStatus.CONFIRMATION;
+  const hasUserPausedSession = task.sessions.some((session) => session.isUserPaused);
+  const canResume =
+    task.status !== BoardTaskStatus.COMPLETED && hasUserPausedSession && onResume !== undefined;
 
   return (
     <section
@@ -92,22 +97,35 @@ export function TaskDetailPane({
             返回调度
           </Button>
           <h2 className="truncate text-sm font-semibold text-foreground">{task.title}</h2>
-          <Chip
-            className="h-5 min-h-5 shrink-0 px-1.5 text-[11px]"
-            color={getBoardTaskStatusColor(task.status)}
-            size="sm"
-            variant="soft"
-          >
-            {BOARD_TASK_STATUS_LABELS[task.status]}
-          </Chip>
+          <BoardTaskStatusChip className="h-5 min-h-5 shrink-0 px-1.5 text-[11px]" task={task} />
         </div>
 
-        {!isCompleted ? (
+        {canComplete || canResume ? (
           <div className="flex shrink-0 items-center gap-1.5">
-            <Button isPending={isCompleting} size="sm" variant="primary" onPress={onComplete}>
-              <Check aria-hidden className="size-3.5" />
-              确认完成
-            </Button>
+            {canResume ? (
+              <Button
+                isDisabled={isCompleting}
+                isPending={isResuming}
+                size="sm"
+                variant="secondary"
+                onPress={onResume}
+              >
+                <Play aria-hidden className="size-3.5" />
+                继续调度
+              </Button>
+            ) : null}
+            {canComplete ? (
+              <Button
+                isDisabled={isResuming}
+                isPending={isCompleting}
+                size="sm"
+                variant="primary"
+                onPress={onComplete}
+              >
+                <Check aria-hidden className="size-3.5" />
+                确认完成
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </header>
@@ -180,17 +198,24 @@ export function TaskDetailPane({
                               size="sm"
                               variant="soft"
                             >
-                              {TASK_SESSION_STATUS_LABELS[session.executionStatus]}
+                              {session.pendingApprovalCount > 0
+                                ? "等待审批"
+                                : TASK_SESSION_STATUS_LABELS[session.executionStatus]}
                             </Chip>
+                            {session.isUserPaused ? (
+                              <Chip
+                                className="h-5 min-h-5 px-1.5 text-[11px]"
+                                color="warning"
+                                size="sm"
+                                variant="soft"
+                              >
+                                手动接管中
+                              </Chip>
+                            ) : null}
                           </div>
                           <div className="mt-1 flex items-center gap-1.5 text-xs text-muted">
                             <Folder aria-hidden className="size-3.5 shrink-0" />
                             <span className="truncate">{session.workspaceName}</span>
-                            {session.worktreeBranch ? (
-                              <span className="truncate font-mono text-[11px]">
-                                · {session.worktreeBranch}
-                              </span>
-                            ) : null}
                           </div>
                         </div>
                         <Button
@@ -203,6 +228,15 @@ export function TaskDetailPane({
                           <ArrowUpRightFromSquare aria-hidden className="size-3.5" />
                         </Button>
                       </div>
+                      {session.currentStep || session.progress ? (
+                        <p className="text-xs leading-5 text-muted tabular-nums">
+                          {session.currentStep}
+                          {session.currentStep && session.progress ? " · " : null}
+                          {session.progress
+                            ? `已完成 ${session.progress.completed}/${session.progress.total} 步`
+                            : null}
+                        </p>
+                      ) : null}
                       {session.summary ? (
                         <p className="line-clamp-3 text-xs leading-5 text-muted">
                           {session.summary}

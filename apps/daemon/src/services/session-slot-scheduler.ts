@@ -203,7 +203,7 @@ export class SessionSlotScheduler {
   private queuePaused = false;
   private pausedRestartCount = 0;
   private isClosed = false;
-  private isTaskWorkerActive: ((taskId: string) => boolean) | null = null;
+  private isTaskWorkerAwaitingResult: ((taskId: string) => boolean) | null = null;
   private onQueuePausedResolved: (() => void) | null = null;
 
   public constructor(
@@ -268,8 +268,9 @@ export class SessionSlotScheduler {
     return this.directRunSessions.has(sessionId);
   }
 
-  public setTaskWorkerActiveCheck(check: (taskId: string) => boolean): void {
-    this.isTaskWorkerActive = check;
+  /** 判断 Worker 是否仍在协调任务，提交汇报后的收尾阶段可释放槽位。 */
+  public setTaskWorkerAwaitingResultCheck(check: (taskId: string) => boolean): void {
+    this.isTaskWorkerAwaitingResult = check;
   }
 
   public setQueuePausedResolvedObserver(observer: () => void): void {
@@ -816,7 +817,7 @@ export class SessionSlotScheduler {
    * 任务状态变更（确认完成、归档/恢复、删除、Run 事件、状态汇报、停止、关联会话）后同步槽位占用：
    * - 默认仅做「保持或释放」（allowAcquire = false），避免未持槽的 runNow / 直接发送在进入 waiting / confirmation 后反向占槽；
    * - 仅在恢复归档（allowAcquire = true）时允许未持槽且仍待用户判定的 Task 重新计入占槽；
-   * - 已确认完成、归档、删除或回到 pending / queued 且无活动槽位 Run → 释放槽位并触发 pump()。
+   * - 待验收、已确认完成、归档、删除或回到 pending / queued 且无活动槽位 Run → 释放槽位并触发 pump()。
    */
   public syncTaskSlot(taskId: string, options: TaskSlotSyncOptions = {}): boolean {
     if (this.isClosed) return false;
@@ -1134,18 +1135,23 @@ export class SessionSlotScheduler {
       .some((item) => item.pauseReason === DispatchPauseReason.PRIOR_RUN_FAILED);
   }
 
+  /** 已交付待验收的任务释放执行槽位，打回后的派发重新排队。 */
   private shouldHoldTaskSlotForRecord(task: BoardTaskRecord): boolean {
-    if (task.archivedAt !== null || task.status === BoardTaskStatus.COMPLETED) {
+    if (
+      task.archivedAt !== null ||
+      task.status === BoardTaskStatus.COMPLETED ||
+      task.status === BoardTaskStatus.CONFIRMATION
+    ) {
       return false;
     }
-    if (task.status === BoardTaskStatus.WAITING || task.status === BoardTaskStatus.CONFIRMATION) {
+    if (task.status === BoardTaskStatus.WAITING) {
       return true;
     }
     return this.hasPriorRunFailedPausedItems(task.id);
   }
 
   private shouldHoldTaskSlot(taskId: string): boolean {
-    if (this.isTaskWorkerActive?.(taskId)) return true;
+    if (this.isTaskWorkerAwaitingResult?.(taskId)) return true;
     const activeSessions = this.activeTaskRunsByTaskId.get(taskId);
     if (activeSessions && activeSessions.size > 0) return true;
     const task = this.boardTasks.find(taskId);

@@ -134,9 +134,11 @@ export interface ChatComposerProps {
   initialSkillLabel?: string;
   initialSkillName?: string;
   isAddingWorkspace?: boolean;
+  isSavingApprovalPolicy?: boolean;
   modelId?: string;
   mode?: RunModeValue;
   onAddWorkspace?: () => Promise<ChatWorkspace | null>;
+  onApprovalPolicyChange?: (approvalPolicy: ApprovalPolicy) => Promise<void>;
   onModelChange?: (selection: ChatComposerModelSelection) => Promise<void>;
   onStopRun?: () => Promise<void>;
   onRemoveQueuedInput?: (queuedInputId: string) => Promise<void>;
@@ -147,6 +149,7 @@ export interface ChatComposerProps {
   presentation?: "dock" | "hero";
   providerId?: string;
   queuedInputs?: readonly QueuedRunInput[];
+  sessionApprovalPolicy?: ApprovalPolicy | null;
   status?: ChatStatus;
   thinkingLevel?: ThinkingLevelValue;
   usage?: SessionUsageSummary;
@@ -213,9 +216,11 @@ export const ChatComposer = memo(function ChatComposer({
   initialSkillLabel,
   initialSkillName,
   isAddingWorkspace = false,
+  isSavingApprovalPolicy = false,
   modelId,
   mode: modeProp,
   onAddWorkspace,
+  onApprovalPolicyChange,
   onModelChange,
   onRemoveQueuedInput,
   onSteerQueuedInput,
@@ -226,6 +231,7 @@ export const ChatComposer = memo(function ChatComposer({
   presentation = "dock",
   providerId,
   queuedInputs = [],
+  sessionApprovalPolicy = null,
   status: statusProp,
   thinkingLevel,
   usage,
@@ -234,7 +240,7 @@ export const ChatComposer = memo(function ChatComposer({
 }: ChatComposerProps) {
   const { isLoading: isAppSettingsLoading, isSaving, settings, updateSettings } = useAppSettings();
   const isMobile = useMediaQuery("(max-width: 639px)");
-  const approvalPolicy = settings?.approvalPolicy;
+  const approvalPolicy = sessionApprovalPolicy ?? settings?.approvalPolicy;
   const defaultModelKey = settings?.defaultModel
     ? createModelSelectionKey(settings.defaultModel.providerId, settings.defaultModel.modelId)
     : null;
@@ -723,6 +729,12 @@ export const ChatComposer = memo(function ChatComposer({
   };
 
   const handleApprovalPolicyChange = (nextApprovalPolicy: ApprovalPolicy) => {
+    if (sessionApprovalPolicy !== null && onApprovalPolicyChange) {
+      void onApprovalPolicyChange(nextApprovalPolicy).catch((error: unknown) => {
+        toast.danger(error instanceof Error ? error.message : "保存当前会话权限设置失败");
+      });
+      return;
+    }
     void updateSettings({ approvalPolicy: nextApprovalPolicy }).catch((error: unknown) => {
       toast.danger(error instanceof Error ? error.message : "保存权限审批设置失败");
     });
@@ -1289,7 +1301,11 @@ export const ChatComposer = memo(function ChatComposer({
             ) : (
               <ApprovalPolicySelect
                 className="max-w-36 gap-2 px-2"
-                isDisabled={isSaving("approvalPolicy")}
+                isDisabled={
+                  sessionApprovalPolicy !== null
+                    ? isSavingApprovalPolicy
+                    : isSaving("approvalPolicy")
+                }
                 showDescription
                 value={approvalPolicy}
                 onChange={handleApprovalPolicyChange}

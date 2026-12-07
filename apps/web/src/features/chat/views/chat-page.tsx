@@ -12,6 +12,7 @@ import { collectForkableEvents } from "@pi-harness/agent-runtime/session-fork";
 import type { ThinkingLevel } from "@pi-harness/agent-runtime/thinking-level";
 import type { RunUserInput, UserInputSubmission } from "@pi-harness/agent-runtime/user-input";
 import { BusySubmitBehavior, type QueuedRunInput } from "@pi-harness/agent-runtime/user-input";
+import type { ApprovalPolicy } from "@pi-harness/policy/approval-policy";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -48,6 +49,7 @@ import {
   steerQueuedSessionRunInput,
   steerSessionRun,
   updateQueuedSessionRunInput,
+  updateSessionApprovalPolicy,
   updateSessionModel,
 } from "../api/session-api";
 import {
@@ -635,6 +637,21 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     }) => resolveUserInput(sessionId, runId, inputId, submission),
   });
 
+  const approvalPolicyMutation = useMutation({
+    mutationFn: (approvalPolicy: ApprovalPolicy) =>
+      updateSessionApprovalPolicy(sessionId, approvalPolicy),
+    onSuccess: (updatedSession) => {
+      queryClient.setQueryData<SessionSnapshot>(sessionQueryKeys.detail(sessionId), (current) =>
+        current ? { ...current, session: updatedSession } : current,
+      );
+      queryClient.setQueryData<readonly Session[]>(sessionQueryKeys.list(), (current) =>
+        current?.map((item) =>
+          item.id === updatedSession.id ? { ...item, ...updatedSession } : item,
+        ),
+      );
+    },
+  });
+
   const acceptedRunId = acceptedRun?.sessionId === sessionId ? acceptedRun.runId : null;
   const isAcceptedRunFinished = useMemo(
     () =>
@@ -667,6 +684,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
   const composerActions = useMemo<
     Pick<
       ChatComposerProps,
+      | "onApprovalPolicyChange"
       | "onModelChange"
       | "onStopRun"
       | "onRemoveQueuedInput"
@@ -676,6 +694,8 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     >
   >(
     () => ({
+      onApprovalPolicyChange: (approvalPolicy) =>
+        approvalPolicyMutation.mutateAsync(approvalPolicy).then(() => undefined),
       onModelChange: (selection) => modelMutation.mutateAsync(selection).then(() => undefined),
       onStopRun: () =>
         activeRunId
@@ -719,6 +739,7 @@ export function ChatPage({ sessionId }: ChatPageProps) {
     [
       activeRunId,
       abortMutation.mutateAsync,
+      approvalPolicyMutation.mutateAsync,
       followUpMutation.mutateAsync,
       modelMutation.mutateAsync,
       removeQueuedInputMutation.mutateAsync,
@@ -1050,9 +1071,11 @@ export function ChatPage({ sessionId }: ChatPageProps) {
                     conversationId={snapshot.session.id}
                     events={events}
                     hasPendingDispatchQueue={(dispatchQueueQuery.data?.items.length ?? 0) > 0}
+                    isSavingApprovalPolicy={approvalPolicyMutation.isPending}
                     modelId={snapshot.session.modelId}
                     providerId={snapshot.session.providerId}
                     queuedInputs={queuedInputsQuery.data ?? EMPTY_QUEUED_INPUTS}
+                    sessionApprovalPolicy={snapshot.session.approvalPolicy}
                     status={status}
                     thinkingLevel={snapshot.session.thinkingLevel}
                     usage={usage}

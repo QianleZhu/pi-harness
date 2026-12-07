@@ -12,6 +12,7 @@ import { sanitizeSchedulerTraceText } from "./scheduler-trace.js";
 export const MAX_TASK_RUN_RESULT_TEXT_LENGTH = 4_000;
 export const MAX_TASK_SESSION_SUMMARY_LENGTH = 240;
 export const MAX_BOARD_TASK_SUMMARY_LENGTH = 600;
+const TASK_RUN_RESULT_PAGE_SIZE = 8_000;
 
 function extractAssistantTextParts(data: unknown): string {
   if (!isPlainObject(data) || data.role !== "assistant" || !Array.isArray(data.content)) {
@@ -41,6 +42,32 @@ function resolveTerminalStatus(eventType: HarnessEvent["type"]): TaskRunTerminal
   return TaskRunTerminalStatus.COMPLETED;
 }
 
+/** 读取指定 Run 最后一条可见的 Assistant 正文，过滤工具调用和思考链。 */
+export function readFinalTaskRunText(events: readonly HarnessEvent[], runId: string): string {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event?.runId !== runId || event.type !== HarnessEventType.MESSAGE_COMPLETED) continue;
+    const text = extractAssistantTextParts(event.data);
+    if (text.length > 0) return text;
+  }
+  return "";
+}
+
+/** 按明确的字符偏移读取一页正文，返回可直接继续读取的下一页位置。 */
+export function readTaskRunTextPage(text: string, offset: number) {
+  if (offset > text.length) throw new Error("读取位置超出回答正文，请从第一页重新读取");
+  let end = Math.min(offset + TASK_RUN_RESULT_PAGE_SIZE, text.length);
+  // 页边界遇到代理对时整体留到下一页，保持 Unicode 字符完整。
+  const lastCodePoint = text.codePointAt(end - 1);
+  if (lastCodePoint !== undefined && lastCodePoint > 0xffff) end -= 1;
+  return {
+    nextOffset: end < text.length ? end : null,
+    offset,
+    text: text.slice(offset, end),
+    totalLength: text.length,
+  };
+}
+
 /**
  * 从单个 Session 的 HarnessEvent 流中精确提取某次 runId 的最终可见结果：
  * - 仅扫描顶层主 Agent 的 message.completed（自然排除 subagent.*）；
@@ -53,7 +80,6 @@ export function extractTaskRunResultFromEvents(
   terminalEvent: Pick<HarnessEvent, "data" | "timestamp" | "type">,
 ): TaskSessionRunResult {
   const changedFileSet = new Set<string>();
-  const assistantTexts: string[] = [];
 
   for (const event of events) {
     if (event.runId !== runId) continue;
@@ -62,17 +88,10 @@ export function extractTaskRunResultFromEvents(
       if (fileData && typeof fileData.path === "string" && fileData.path.trim().length > 0) {
         changedFileSet.add(fileData.path.trim());
       }
-      continue;
-    }
-    if (event.type === HarnessEventType.MESSAGE_COMPLETED) {
-      const text = extractAssistantTextParts(event.data);
-      if (text.length > 0) {
-        assistantTexts.push(text);
-      }
     }
   }
 
-  const latestText = assistantTexts.at(-1) ?? "";
+  const latestText = readFinalTaskRunText(events, runId);
   const finalText = sanitizeSchedulerTraceText(latestText, MAX_TASK_RUN_RESULT_TEXT_LENGTH);
   const terminalStatus = resolveTerminalStatus(terminalEvent.type);
   const errorMessage =

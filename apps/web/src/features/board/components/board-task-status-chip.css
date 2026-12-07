@@ -1,0 +1,33 @@
+/* 任务状态的色值在各界面复用，亮暗主题使用各自的文字对比度。 */
+.chip[data-task-status] {
+  background-color: color-mix(in oklab, var(--board-task-status-color) 14%, var(--surface));
+  color: var(--board-task-status-color);
+}
+
+.chip[data-task-status="pending"] {
+  --board-task-status-color: light-dark(oklch(0.45 0.05 255), oklch(0.8 0.055 251));
+}
+
+.chip[data-task-status="queued"] {
+  --board-task-status-color: light-dark(oklch(0.44 0.09 219), oklch(0.79 0.12 215));
+}
+
+.chip[data-task-status="in_progress"] {
+  --board-task-status-color: light-dark(oklch(0.46 0.19 260), oklch(0.78 0.14 258));
+}
+
+.chip[data-task-status="summarizing"] {
+  --board-task-status-color: light-dark(oklch(0.43 0.095 166), oklch(0.8 0.13 163));
+}
+
+.chip[data-task-status="waiting"] {
+  --board-task-status-color: light-dark(oklch(0.47 0.12 59), oklch(0.83 0.15 76));
+}
+
+.chip[data-task-status="confirmation"] {
+  --board-task-status-color: light-dark(oklch(0.45 0.18 301), oklch(0.8 0.14 307));
+}
+
+.chip[data-task-status="completed"] {
+  --board-task-status-color: light-dark(oklch(0.45 0 0), oklch(0.79 0 0));
+}

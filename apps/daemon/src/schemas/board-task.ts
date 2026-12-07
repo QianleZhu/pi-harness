@@ -92,23 +92,6 @@ export const DispatchQueueSubmitAction = {
 export type DispatchQueueSubmitAction =
   (typeof DispatchQueueSubmitAction)[keyof typeof DispatchQueueSubmitAction];
 
-export const WorkspaceIsolationMode = {
-  AUTO: "auto",
-  SHARED: "shared",
-  WORKTREE: "worktree",
-} as const;
-export type WorkspaceIsolationMode =
-  (typeof WorkspaceIsolationMode)[keyof typeof WorkspaceIsolationMode];
-
-export const WorktreeState = {
-  NONE: "none",
-  ACTIVE: "active",
-  MERGED: "merged",
-  CONFLICT: "conflict",
-  CLEANED: "cleaned",
-} as const;
-export type WorktreeState = (typeof WorktreeState)[keyof typeof WorktreeState];
-
 export const TaskReportOutcome = {
   READY: "ready",
   BLOCKED: "blocked",
@@ -154,6 +137,7 @@ export type SchedulerMemoryStatus =
 export const TaskCenterEventType = {
   TASK_UPSERTED: "task.upserted",
   TASK_REMOVED: "task.removed",
+  SESSION_CREATED: "session.created",
   ATTENTION_CHANGED: "attention.changed",
   QUEUE_CHANGED: "queue.changed",
   SCHEDULER_STATE_CHANGED: "scheduler.state_changed",
@@ -175,11 +159,6 @@ export const TaskCenterErrorCode = {
   SCHEDULER_MEMORY_CONFLICT: "SCHEDULER_MEMORY_CONFLICT",
   SCHEDULER_TRACE_INVALID_DATE: "SCHEDULER_TRACE_INVALID_DATE",
   SCHEDULER_TRACE_CORRUPTED: "SCHEDULER_TRACE_CORRUPTED",
-  WORKTREE_NOT_GIT_REPO: "WORKTREE_NOT_GIT_REPO",
-  WORKTREE_SESSION_RUNNING: "WORKTREE_SESSION_RUNNING",
-  WORKTREE_MAIN_DIRTY: "WORKTREE_MAIN_DIRTY",
-  WORKTREE_MERGE_CONFLICT: "WORKTREE_MERGE_CONFLICT",
-  WORKTREE_UNMERGED: "WORKTREE_UNMERGED",
 } as const;
 export type TaskCenterErrorCode = (typeof TaskCenterErrorCode)[keyof typeof TaskCenterErrorCode];
 
@@ -191,8 +170,6 @@ const DISPATCH_SOURCES = new Set<string>(Object.values(DispatchSource));
 const DISPATCH_DELIVERY_MODES = new Set<string>(Object.values(DispatchDeliveryMode));
 const DISPATCH_PRIORITIES = new Set<string>(Object.values(DispatchPriority));
 const DISPATCH_QUEUE_STATUSES = new Set<string>(Object.values(DispatchQueueStatus));
-const WORKSPACE_ISOLATION_MODES = new Set<string>(Object.values(WorkspaceIsolationMode));
-const WORKTREE_STATES = new Set<string>(Object.values(WorktreeState));
 const TASK_REPORT_OUTCOMES = new Set<string>(Object.values(TaskReportOutcome));
 const SCHEDULER_MESSAGE_ROLES = new Set<string>(Object.values(SchedulerMessageRole));
 const SCHEDULER_CARD_KINDS = new Set<string>(Object.values(SchedulerCardKind));
@@ -229,14 +206,6 @@ export function isDispatchPriority(value: unknown): value is DispatchPriority {
 
 export function isDispatchQueueStatus(value: unknown): value is DispatchQueueStatus {
   return typeof value === "string" && DISPATCH_QUEUE_STATUSES.has(value);
-}
-
-export function isWorkspaceIsolationMode(value: unknown): value is WorkspaceIsolationMode {
-  return typeof value === "string" && WORKSPACE_ISOLATION_MODES.has(value);
-}
-
-export function isWorktreeState(value: unknown): value is WorktreeState {
-  return typeof value === "string" && WORKTREE_STATES.has(value);
 }
 
 export function isTaskReportOutcome(value: unknown): value is TaskReportOutcome {

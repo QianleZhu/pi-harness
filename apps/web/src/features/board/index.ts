@@ -99,8 +99,6 @@ export {
   TaskReportOutcome,
   TaskSessionExecutionStatus,
   TaskSessionSummarySource,
-  WorkspaceIsolationMode,
-  WorktreeState,
 } from "./constants/board-task";
 export {
   DISPATCH_SOURCE_LABELS,

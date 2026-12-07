@@ -45,12 +45,12 @@
 ### 2.2 Task 级并发槽位与待执行队列
 
 - `SessionSlotScheduler` 按**活跃 Task 数量**（`app_settings.task_center_max_concurrent_tasks`，默认 `3`，范围 `1..12`）控制自动调度并发；轮到某个 Task 拿槽时，该 Task 下所有空闲且有 `queued` 队首的 Session 可一起并行启动，单个 Session 内部逐条按序执行并在失败/中止时暂停剩余队列（`prior_run_failed`）。
-- 处于 `waiting` / `confirmation` 的未归档任务继续占槽直至确认完成、归档或删除；daemon 重启时未发车的队列自动置为暂停（`daemon_restarted`），由用户一键「全部恢复」或逐条处理。
+- 处于 `waiting` 的未归档任务继续占槽，进入 `confirmation` 时释放执行槽位。daemon 重启时未发车的队列自动置为暂停（`daemon_restarted`），由用户一键「全部恢复」或逐条处理。
 - 未关联 Task 的普通独立会话，以及用户在 `/$chatId` 对存在待执行队列的任务会话选择「直接发送」或单条「立即执行（`runNow`）」，均不占 Task 槽位。
 
 ### 2.3 多 Session 共享目录的底层并发保护
 
-同仓库多 Session 并发统一由底层 Session 工具执行链负责（本期不引入 `git worktree` 派生与分支合并）：
+同仓库多 Session 并发统一由底层 Session 工具执行链负责：
 
 - **同文件写入互斥 + 乐观指纹复查**：`ToolExecutionGuard.fileTails` 进程级按规范化文件路径串行化所有 Session / Sub Agent 的 `edit_file` / `write_file`；执行前由 `RunToolHooks` 复核 SHA-256 文件指纹，若已被其他 Session 修改则拦截报错 `WORKSPACE_CHANGED`，要求重新读取后再改。
 - **同工作区 `run_command` 跨 Session 互斥**：`RunToolHooks` 为 `run_command` 生成按规范化 `workspaceRoot` 归一的 `workspace-command:<root>` 互斥键，接入 `ToolExecutionGuard.fileTails`，确保同一目录的构建/测试/安装/Git 命令跨 Session 串行执行（不同工作区仍完全并行，并支持 `AbortSignal` 与超时中止）。

@@ -10,13 +10,14 @@ import {
   type SessionId,
   type StreamFn,
 } from "@pi-harness/agent-runtime";
-import type { ApprovalPolicyValue } from "@pi-harness/policy";
+import { ApprovalPolicy, type ApprovalPolicyValue } from "@pi-harness/policy";
 import type { Api, Model } from "@pi-harness/providers";
 import { type Static, Type } from "typebox";
 import { buildTaskWorkerSystemPrompt } from "../prompts/scheduler/task-worker-prompt.js";
 import {
   BoardTaskStatus,
   DispatchDeliveryMode,
+  DispatchPauseReason,
   DispatchQueueStatus,
   DispatchSource,
   SchedulerCardKind,
@@ -54,11 +55,13 @@ import type {
 } from "../storage/task-session-repository.js";
 import type { TaskWorkerStore } from "../storage/task-worker-store.js";
 import { SCHEDULER_SOUL_SOURCE_ID } from "../utils/scheduler-memory.js";
-import { sanitizeSchedulerTraceText } from "../utils/scheduler-trace.js";
+import { redactSchedulerText, sanitizeSchedulerTraceText } from "../utils/scheduler-trace.js";
 import {
   aggregateBoardTaskSummary,
   buildSessionRuleSummary,
   extractTaskRunResultFromEvents,
+  readFinalTaskRunText,
+  readTaskRunTextPage,
 } from "../utils/task-run-result.js";
 import type { BoardTaskView } from "./board-task-service.js";
 import type { HumanInteractionService } from "./human-interaction-service.js";
@@ -70,6 +73,12 @@ const MAX_SUMMARY_LENGTH = 600;
 const RESULT_EVENT_TYPES: ReadonlySet<string> = new Set([
   HarnessEventType.MESSAGE_COMPLETED,
   HarnessEventType.FILE_CHANGED,
+]);
+const SESSION_ANSWER_EVENT_TYPES: ReadonlySet<string> = new Set([
+  HarnessEventType.MESSAGE_COMPLETED,
+  HarnessEventType.RUN_COMPLETED,
+  HarnessEventType.RUN_FAILED,
+  HarnessEventType.RUN_ABORTED,
 ]);
 
 export interface TaskWorkerResolvedModel {
@@ -102,6 +111,7 @@ export interface TaskWorkerTaskSync {
     taskId: string;
   }): Promise<unknown>;
   loadTaskView(taskId: string): Promise<BoardTaskView | null>;
+  syncTaskExecution(taskId: string, timestamp?: number): Promise<void>;
   syncTaskSlot(taskId: string, options?: { allowAcquire?: boolean }): void;
 }
 
@@ -179,6 +189,8 @@ const WaitTaskSessionsParams = Type.Object({
 type WaitTaskSessionsInput = Static<typeof WaitTaskSessionsParams>;
 
 const ReadSessionResultParams = Type.Object({
+  offset: Type.Optional(Type.Integer({ minimum: 0 })),
+  runId: Type.Optional(Type.String({ maxLength: 120, minLength: 1 })),
   sessionId: Type.String({ maxLength: 120, minLength: 1 }),
 });
 type ReadSessionResultInput = Static<typeof ReadSessionResultParams>;
@@ -274,6 +286,12 @@ export class TaskWorkerService {
     return this.activeWorkers.has(taskId);
   }
 
+  /** Worker 提交结果后，收尾阶段仍占用运行资源，但不再显示为执行中。 */
+  public isAwaitingResult(taskId: string): boolean {
+    const worker = this.activeWorkers.get(taskId);
+    return worker !== undefined && !worker.didReportResult;
+  }
+
   public isProviderActive(providerId: string): boolean {
     for (const active of this.activeWorkers.values()) {
       if (active.providerId === providerId) return true;
@@ -285,8 +303,8 @@ export class TaskWorkerService {
     return [...this.activeWorkers.keys()];
   }
 
-  /** 在 SessionService.onRunSettled 且槽位调度器推进队列后调用，唤醒等待中的 TaskWorker。 */
-  public onSessionRunSettled(sessionId: string): void {
+  /** 会话结束或排队项变化后，唤醒等待关联会话的 Worker。 */
+  public onSessionExecutionChanged(sessionId: string): void {
     const link = this.taskSessions.findBySessionId(sessionId);
     if (!link) return;
     this.notifySessionWaiters(link.taskId);
@@ -311,13 +329,13 @@ export class TaskWorkerService {
     const previous = this.inFlightExtractionsBySession.get(event.sessionId) ?? Promise.resolve();
     const extraction = previous
       .catch(() => undefined)
-      .then(() => this.extractAndStoreRunResult(event));
+      .then(() => this.extractAndStoreRunResult(event))
+      .finally(() => {
+        if (this.inFlightExtractionsBySession.get(event.sessionId) === extraction) {
+          this.inFlightExtractionsBySession.delete(event.sessionId);
+        }
+      });
     this.inFlightExtractionsBySession.set(event.sessionId, extraction);
-    void extraction.finally(() => {
-      if (this.inFlightExtractionsBySession.get(event.sessionId) === extraction) {
-        this.inFlightExtractionsBySession.delete(event.sessionId);
-      }
-    });
     return extraction;
   }
 
@@ -338,6 +356,15 @@ export class TaskWorkerService {
     );
     const runEvents = eventsByRunId.get(event.runId) ?? [];
     const result = extractTaskRunResultFromEvents(runEvents, event.runId, event);
+    // 队列可能已启动下一轮，会话详情只保留当前轮次的摘要和结果。
+    const currentLink = this.taskSessions.findBySessionId(event.sessionId);
+    if (
+      !currentLink ||
+      currentLink.taskId !== link.taskId ||
+      (currentLink.latestRunId !== null && currentLink.latestRunId !== event.runId)
+    ) {
+      return result;
+    }
     const ruleSummary = buildSessionRuleSummary(result);
     const workerActive = this.isWorkerActive(link.taskId);
 
@@ -362,13 +389,14 @@ export class TaskWorkerService {
           updatedAt: event.timestamp,
         });
       }
-      const view = await this.taskSync.loadTaskView(link.taskId);
-      if (view) {
-        this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view, event.timestamp);
-      }
     }
 
     this.notifySessionWaiters(link.taskId);
+    // 即使 Task 仍在执行，本轮 Session 的最终摘要也应立即显示。
+    const view = await this.taskSync.loadTaskView(link.taskId);
+    if (view) {
+      this.broker.publish(TaskCenterEventType.TASK_UPSERTED, view, event.timestamp);
+    }
     return result;
   }
 
@@ -379,6 +407,8 @@ export class TaskWorkerService {
     if (!task || task.archivedAt !== null) {
       throw new Error("目标任务不存在或已归档");
     }
+
+    this.clearUserPausedSessionsForTask(input.taskId, Date.now());
 
     const existing = this.activeWorkers.get(input.taskId);
     if (existing) {
@@ -403,12 +433,19 @@ export class TaskWorkerService {
     };
     this.activeWorkers.set(input.taskId, active);
 
-    const runPromise = this.runWorkerLoop(active, input.instruction).finally(() => {
-      if (this.activeWorkers.get(input.taskId) === active) {
-        this.activeWorkers.delete(input.taskId);
-      }
-      this.taskSync.syncTaskSlot(input.taskId);
-    });
+    const runPromise = this.taskSync
+      .syncTaskExecution(input.taskId)
+      .then(() => this.runWorkerLoop(active, input.instruction))
+      .finally(async () => {
+        if (this.activeWorkers.get(input.taskId) === active) {
+          this.activeWorkers.delete(input.taskId);
+          if (!active.didReportResult) {
+            await this.taskSync.syncTaskExecution(input.taskId);
+            return;
+          }
+        }
+        this.taskSync.syncTaskSlot(input.taskId);
+      });
     active.promise = runPromise;
     return runPromise;
   }
@@ -424,6 +461,7 @@ export class TaskWorkerService {
     instruction: string,
     originImMessageId?: string | null,
   ): Promise<void> {
+    this.clearUserPausedSessionsForTask(taskId, Date.now());
     const active = this.activeWorkers.get(taskId);
     if (!active) {
       return this.dispatchTaskObjective({
@@ -447,6 +485,79 @@ export class TaskWorkerService {
       cancel("user_steered");
     }
     return active.promise;
+  }
+
+  /**
+   * 混合方案：用户在深聊页主动点击停止某个关联会话时：
+   * 1. 立即将该 task_session 标记为 isUserPaused=true 并暂停其剩余排队项；
+   * 2. 若所属 Task 下已无其他未暂停的在途会话，静默中止该 TaskWorker（不误发失败卡），彻底让权给用户；
+   * 3. 若仍有其他并行会话在途，保留 Worker 协调其余会话，但硬拦截对当前被暂停会话的后续派发。
+   */
+  public handleUserPausedSession(sessionId: string): void {
+    const link = this.taskSessions.findBySessionId(sessionId);
+    if (!link) return;
+
+    const now = Date.now();
+    this.taskSessions.update(sessionId, {
+      isUserPaused: true,
+      pendingWorkerReview: false,
+      updatedAt: now,
+    });
+    const pausedQueueCount = this.dispatchQueue.pauseBySession(
+      sessionId,
+      DispatchPauseReason.PRIOR_RUN_FAILED,
+      now,
+    );
+    if (pausedQueueCount > 0) {
+      this.broker.publish(
+        TaskCenterEventType.QUEUE_CHANGED,
+        { sessionId, taskId: link.taskId },
+        now,
+      );
+    }
+
+    const otherLinks = this.taskSessions
+      .listByTaskId(link.taskId)
+      .filter((item) => item.sessionId !== sessionId);
+    const hasOtherActiveWork = otherLinks.some(
+      (item) => !item.isUserPaused && this.isSessionInFlight(item.sessionId),
+    );
+
+    if (!hasOtherActiveWork) {
+      this.stopWorkerSilently(link.taskId);
+    } else {
+      this.notifySessionWaiters(link.taskId);
+    }
+
+    void this.taskSync.syncTaskExecution(link.taskId, now).catch((error: unknown) => {
+      this.onError(error, { taskId: link.taskId });
+    });
+  }
+
+  private clearUserPausedSessionsForTask(taskId: string, now: number): void {
+    for (const link of this.taskSessions.listByTaskId(taskId)) {
+      if (link.isUserPaused) {
+        this.taskSessions.update(link.sessionId, {
+          isUserPaused: false,
+          updatedAt: now,
+        });
+      }
+    }
+  }
+
+  private stopWorkerSilently(taskId: string): void {
+    const nextGeneration = (this.generationByTaskId.get(taskId) ?? 0) + 1;
+    this.generationByTaskId.set(taskId, nextGeneration);
+
+    const active = this.activeWorkers.get(taskId);
+    if (!active) return;
+    this.activeWorkers.delete(taskId);
+    active.pendingInstructions.length = 0;
+    active.abortController.abort(new Error("User paused linked session"));
+    for (const cancel of active.waitCancelers) {
+      cancel("user_paused_session");
+    }
+    active.agent?.abort();
   }
 
   /** 停止指定 Task 的 Worker（递增 generation 防止竞态发卡）并停止旗下活跃 Session。 */
@@ -502,13 +613,22 @@ export class TaskWorkerService {
         };
       }
       const queuedCount = this.dispatchQueue.list({
-        statuses: [DispatchQueueStatus.QUEUED],
+        statuses: [DispatchQueueStatus.QUEUED, DispatchQueueStatus.PAUSED],
         taskId,
       }).length;
       if (queuedCount > 0) {
         return {
           ok: false,
           reason: `仍有 ${queuedCount} 条排队消息未执行，请先等待完成再提交 ready`,
+        };
+      }
+      const pausedAbortedSessions = links.filter(
+        (link) => link.isUserPaused && link.executionStatus === TaskSessionExecutionStatus.ABORTED,
+      );
+      if (pausedAbortedSessions.length > 0) {
+        return {
+          ok: false,
+          reason: `仍有 ${pausedAbortedSessions.length} 个关联会话被用户手动暂停，不能提交 ready`,
         };
       }
       for (const link of links) {
@@ -565,9 +685,6 @@ export class TaskWorkerService {
 
       for (const link of links) {
         this.taskSessions.update(link.sessionId, {
-          ...(input.outcome === TaskWorkerReportOutcome.READY
-            ? { executionStatus: TaskSessionExecutionStatus.READY }
-            : {}),
           pendingWorkerReview: false,
           updatedAt: now,
         });
@@ -577,6 +694,17 @@ export class TaskWorkerService {
         input.outcome === TaskWorkerReportOutcome.READY
           ? SchedulerCardKind.TASK_CONFIRMATION
           : SchedulerCardKind.TASK_FAILURE;
+      // 同一任务的新汇报会取代上一份待验收或失败结论。
+      const previousCardKind =
+        cardKind === SchedulerCardKind.TASK_CONFIRMATION
+          ? SchedulerCardKind.TASK_FAILURE
+          : SchedulerCardKind.TASK_CONFIRMATION;
+      const previousCards = this.scheduler.updateCardStatusByRef(
+        previousCardKind,
+        task.id,
+        SchedulerCardStatus.EXPIRED,
+        now,
+      );
       const sessionHighlights =
         input.sessionHighlights !== undefined && input.sessionHighlights.length > 0
           ? input.sessionHighlights
@@ -610,7 +738,7 @@ export class TaskWorkerService {
 
       return {
         activeSegmentId: this.scheduler.getContextState().activeSegmentId,
-        expiredMessages: appended.expiredMessages,
+        expiredMessages: [...previousCards, ...appended.expiredMessages],
         imMessage: appended.message,
         ok: true as const,
         taskTitle: task.title,
@@ -620,6 +748,9 @@ export class TaskWorkerService {
     if (!txResult.ok) {
       return txResult;
     }
+
+    const active = this.activeWorkers.get(taskId);
+    if (active?.generation === expectedGeneration) active.didReportResult = true;
 
     for (const expired of txResult.expiredMessages) {
       this.broker.publish(TaskCenterEventType.IM_MESSAGE_UPDATED, expired, now);
@@ -693,23 +824,38 @@ export class TaskWorkerService {
 
       while (!active.abortController.signal.aborted) {
         if (agent.hasQueuedMessages()) {
+          if (active.didReportResult) {
+            active.didReportResult = false;
+            await this.taskSync.syncTaskExecution(taskId);
+          }
           await agent.continue();
           await persistNewMessages();
           continue;
         }
         const nextInstruction = active.pendingInstructions.shift();
-        if (nextInstruction === undefined) break;
-        active.didReportResult = false;
-        await agent.prompt(nextInstruction);
-        await persistNewMessages();
-      }
+        if (nextInstruction !== undefined) {
+          if (active.didReportResult) {
+            active.didReportResult = false;
+            await this.taskSync.syncTaskExecution(taskId);
+          }
+          await agent.prompt(nextInstruction);
+          await persistNewMessages();
+          continue;
+        }
 
-      if (
-        !active.abortController.signal.aborted &&
-        !active.didReportResult &&
-        this.generationByTaskId.get(taskId) === active.generation
-      ) {
+        if (active.didReportResult) break;
+        // 模型未显式等待时，仍等关联会话停下并写完结果，再补发整任务汇报。
+        const wait = await this.waitForTaskSessions(active, {});
+        if (wait.timedOut || active.abortController.signal.aborted) break;
+        if (
+          wait.interruptedReason ||
+          agent.hasQueuedMessages() ||
+          active.pendingInstructions.length > 0
+        ) {
+          continue;
+        }
         await this.commitFallbackIfNeeded(active, agent.state.messages);
+        break;
       }
     } catch (error: unknown) {
       if (active.abortController.signal.aborted) return;
@@ -728,6 +874,7 @@ export class TaskWorkerService {
     }
   }
 
+  /** 根据已收集的 Session 结果生成缺失的 Worker 汇报。 */
   private async commitFallbackIfNeeded(
     active: ActiveTaskWorker,
     messages: readonly AgentMessage[],
@@ -739,23 +886,35 @@ export class TaskWorkerService {
       this.dispatchQueue.list({ statuses: [DispatchQueueStatus.QUEUED], taskId }).length > 0;
     if (hasBusy) return;
 
+    if (links.some((link) => link.isUserPaused)) {
+      await this.taskSync.syncTaskExecution(taskId);
+      return;
+    }
+
     const hasFailure = links.some(
       (link) =>
-        link.lastRunResult?.terminalStatus === TaskRunTerminalStatus.FAILED ||
-        link.lastRunResult?.terminalStatus === TaskRunTerminalStatus.ABORTED,
+        link.executionStatus === TaskSessionExecutionStatus.FAILED ||
+        link.executionStatus === TaskSessionExecutionStatus.ABORTED ||
+        (link.lastRunResult?.runId === link.latestRunId &&
+          link.lastRunResult.terminalStatus !== TaskRunTerminalStatus.COMPLETED),
     );
     const workerText = extractWorkerFinalAssistantText(messages);
     const aggregated = aggregateBoardTaskSummary(links);
-    const fallbackText =
-      workerText ||
-      aggregated ||
-      (hasFailure ? "部分关联会话执行未完成，请查看详情。" : "任务执行已完成，请验收。");
-    const outcome = hasFailure ? TaskWorkerReportOutcome.FAILED : TaskWorkerReportOutcome.READY;
+    const hasResult = links.some((link) => link.lastRunResult?.runId === link.latestRunId);
+    const fallbackText = hasFailure
+      ? "部分关联会话执行未完成，请查看详情。"
+      : hasResult
+        ? "会话已返回结果，请让调度助理复核整任务的交付情况。"
+        : "尚未取得会话执行结果，请补充任务指示。";
+    // 会话返回结果只能用于进展汇报，待验收由 Worker 显式提交。
+    const outcome = hasFailure
+      ? TaskWorkerReportOutcome.FAILED
+      : TaskWorkerReportOutcome.NEEDS_INPUT;
 
     await this.commitWorkerReport(taskId, active.generation, {
       notice: sanitizeSchedulerTraceText(fallbackText, MAX_NOTICE_LENGTH),
       outcome,
-      summary: sanitizeSchedulerTraceText(aggregated || fallbackText, MAX_SUMMARY_LENGTH),
+      summary: sanitizeSchedulerTraceText(aggregated || workerText || fallbackText, MAX_SUMMARY_LENGTH),
     });
   }
 
@@ -781,6 +940,7 @@ export class TaskWorkerService {
         const ws = session ? (workspaceById.get(session.workspaceId) ?? null) : null;
         return {
           executionStatus: link.executionStatus,
+          isUserPaused: link.isUserPaused,
           lastSummary: link.summary,
           roleLabel: link.roleLabel,
           sessionId: link.sessionId,
@@ -797,8 +957,10 @@ export class TaskWorkerService {
     });
   }
 
+  /** 创建当前任务的派发、等待、读取结果和汇报工具。 */
   private createWorkerTools(active: ActiveTaskWorker): readonly AgentTool[] {
     const taskId = active.taskId;
+    let cachedAnswer: { runId: string; sessionId: string; text: string } | undefined;
 
     const spawnTool = {
       description:
@@ -812,7 +974,7 @@ export class TaskWorkerService {
           throw new Error("当前任务已不存在或已归档");
         }
         const session = await this.sessionOps.createSession({
-          approvalPolicy: task.approvalPolicy,
+          approvalPolicy: task.approvalPolicy ?? ApprovalPolicy.FULL_ACCESS,
           ...(input.title === undefined ? {} : { title: input.title }),
           workspaceId: input.workspaceId,
         });
@@ -848,7 +1010,15 @@ export class TaskWorkerService {
       name: "dispatch_to_session",
       parameters: DispatchToSessionParams,
       execute: async (_toolCallId: string, input: DispatchToSessionInput) => {
-        this.requireSessionInTask(taskId, input.sessionId);
+        const link = this.requireSessionInTask(taskId, input.sessionId);
+        if (link.isUserPaused) {
+          return asToolResult({
+            blockedByUserPause: true,
+            error: `会话 ${input.sessionId} 已被用户在深聊中手动暂停接管，禁止继续自动派发。请勿重试该会话；仅可继续协调其他未暂停会话，或在无其他待办时停止并等待用户恢复。`,
+            ok: false,
+            sessionId: input.sessionId,
+          });
+        }
         const delivery = await this.sessionOps.deliverToSession({
           ...(input.deliveryMode === undefined ? {} : { deliveryMode: input.deliveryMode }),
           input: {
@@ -870,7 +1040,7 @@ export class TaskWorkerService {
 
     const waitTool = {
       description:
-        "等待当前任务下指定（或全部进行中）的普通 Session 跑完本轮，并返回每个 Session 去思考链后的纯文本结果与变更文件列表。returnOn='all' 等全部停下，'any' 任一停下即返回。",
+        "等待当前任务的 Session 本轮结束，返回结果摘要、已结束的 runId 和变更文件数。完整正文用 read_session_result 读取。returnOn='all' 等全部停下，'any' 任一停下即返回。",
       label: "Wait task sessions",
       name: "wait_task_sessions",
       parameters: WaitTaskSessionsParams,
@@ -881,13 +1051,51 @@ export class TaskWorkerService {
     };
 
     const readResultTool = {
-      description: "读取当前任务下某个关联 Session 最近一次 Run 提取出的去思考链纯文本结果。",
+      description:
+        "分页读取当前任务下某个 Session 已结束 Run 的完整最终正文。首次传 sessionId 和 runId，可省略 runId 读取最近一次已结束的 Run。返回 nextOffset 时使用响应里的同一 runId 和 nextOffset 继续读取，直到 nextOffset 为 null。",
       label: "Read session result",
       name: "read_session_result",
       parameters: ReadSessionResultParams,
-      execute: async (_toolCallId: string, input: ReadSessionResultInput) => {
+      execute: async (_toolCallId: string, input: ReadSessionResultInput, signal?: AbortSignal) => {
         const link = this.requireSessionInTask(taskId, input.sessionId);
-        return asToolResult(this.formatSessionResultSnapshot(link));
+        const offset = input.offset ?? 0;
+        if (offset > 0 && input.runId === undefined) {
+          throw new Error("继续读取时需要指定同一个 runId");
+        }
+        const runId = input.runId ?? link.lastRunResult?.runId;
+        if (runId === undefined) throw new Error("会话暂无已结束的 Run，请等待本轮结束");
+
+        const readSignal = AbortSignal.any([
+          active.abortController.signal,
+          AbortSignal.timeout(30_000),
+          ...(signal === undefined ? [] : [signal]),
+        ]);
+        readSignal.throwIfAborted();
+
+        // 同一份回答连续翻页时重用正文，避免每页重新扫描 Session JSONL。
+        if (cachedAnswer?.runId !== runId || cachedAnswer.sessionId !== link.sessionId) {
+          const runEvents = await this.eventStore.loadRunEvents(
+            link.sessionId,
+            new Set([runId]),
+            SESSION_ANSWER_EVENT_TYPES,
+            readSignal,
+          );
+          const events = runEvents.get(runId) ?? [];
+          if (!events.some((event) => event.type !== HarnessEventType.MESSAGE_COMPLETED)) {
+            throw new Error("该 Run 不属于此会话或尚未结束");
+          }
+          cachedAnswer = {
+            runId,
+            sessionId: link.sessionId,
+            text: redactSchedulerText(readFinalTaskRunText(events, runId)),
+          };
+        }
+
+        return asToolResult({
+          runId,
+          sessionId: link.sessionId,
+          ...readTaskRunTextPage(cachedAnswer.text, offset),
+        });
       },
     };
 
@@ -907,7 +1115,6 @@ export class TaskWorkerService {
           summary: input.summary,
         });
         if (committed.ok) {
-          active.didReportResult = true;
           return asToolResult({
             imMessageId: committed.imMessage.id,
             ok: true,
@@ -947,11 +1154,20 @@ export class TaskWorkerService {
     return queued.length > 0;
   }
 
+  /** 等待工具只回传状态和摘要，正文由 Worker 按需单独读取。 */
   private formatSessionResultSnapshot(link: TaskSessionRecord) {
+    const result = link.lastRunResult;
     return {
       executionStatus: link.executionStatus,
       inFlight: this.isSessionInFlight(link.sessionId),
-      lastRunResult: link.lastRunResult,
+      isUserPaused: link.isUserPaused,
+      lastRunResult: result && {
+        changedFileCount: result.changedFiles.length,
+        errorMessage: result.errorMessage,
+        finishedAt: result.finishedAt,
+        runId: result.runId,
+        terminalStatus: result.terminalStatus,
+      },
       roleLabel: link.roleLabel,
       sessionId: link.sessionId,
       summary: link.summary,

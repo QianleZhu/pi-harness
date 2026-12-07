@@ -11,8 +11,6 @@ import {
   TaskReportOutcome,
   TaskSessionExecutionStatus,
   TaskSessionSummarySource,
-  WorkspaceIsolationMode,
-  WorktreeState,
 } from "../constants/board-task";
 import { DispatchQueueItemSchema } from "./dispatch-queue-api";
 
@@ -42,23 +40,15 @@ const TaskAttentionKindSchema = Type.Union([
   Type.Literal(TaskAttentionKind.CONFIRMATION),
 ]);
 
-const WorkspaceIsolationModeSchema = Type.Union([
-  Type.Literal(WorkspaceIsolationMode.AUTO),
-  Type.Literal(WorkspaceIsolationMode.SHARED),
-  Type.Literal(WorkspaceIsolationMode.WORKTREE),
-]);
-
-const WorktreeStateSchema = Type.Union([
-  Type.Literal(WorktreeState.NONE),
-  Type.Literal(WorktreeState.ACTIVE),
-  Type.Literal(WorktreeState.MERGED),
-  Type.Literal(WorktreeState.CONFLICT),
-  Type.Literal(WorktreeState.CLEANED),
+const TaskProgressSchema = Type.Union([
+  Type.Object({ completed: Type.Integer({ minimum: 0 }), total: Type.Integer({ minimum: 0 }) }),
+  Type.Null(),
 ]);
 
 export const TaskSessionSchema = Type.Object({
   approvalPolicy: NullableApprovalPolicySchema,
   createdAt: Type.Integer({ minimum: 0 }),
+  currentStep: Type.Union([Type.String(), Type.Null()]),
   effectiveApprovalPolicy: ApprovalPolicySchema,
   executionStatus: Type.Union([
     Type.Literal(TaskSessionExecutionStatus.IDLE),
@@ -71,6 +61,7 @@ export const TaskSessionSchema = Type.Object({
     Type.Literal(TaskSessionExecutionStatus.ABORTED),
   ]),
   isReadOnlyHint: Type.Boolean(),
+  isUserPaused: Type.Boolean(),
   isWorkspaceRemoved: Type.Boolean(),
   lastReportArtifacts: Type.Union([Type.Array(Type.String()), Type.Null()]),
   lastReportOutcome: Type.Union([
@@ -82,6 +73,7 @@ export const TaskSessionSchema = Type.Object({
   latestRunId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
   pendingApprovalCount: Type.Integer({ minimum: 0 }),
   pendingInputCount: Type.Integer({ minimum: 0 }),
+  progress: TaskProgressSchema,
   queueCount: Type.Integer({ minimum: 0 }),
   roleLabel: Type.Union([Type.String(), Type.Null()]),
   sessionId: Type.String({ minLength: 1 }),
@@ -97,8 +89,6 @@ export const TaskSessionSchema = Type.Object({
   updatedAt: Type.Integer({ minimum: 0 }),
   workspaceId: Type.String({ minLength: 1 }),
   workspaceName: Type.String({ minLength: 1 }),
-  worktreeBranch: Type.Union([Type.String(), Type.Null()]),
-  worktreeState: WorktreeStateSchema,
 });
 
 export const BoardTaskSchema = Type.Object({
@@ -111,16 +101,12 @@ export const BoardTaskSchema = Type.Object({
   currentStep: Type.Union([Type.String(), Type.Null()]),
   fileChangeCount: Type.Integer({ minimum: 0 }),
   id: Type.String({ minLength: 1 }),
-  isolationMode: WorkspaceIsolationModeSchema,
   isTitleLocked: Type.Boolean(),
   objective: Type.String(),
   pendingApprovalCount: Type.Integer({ minimum: 0 }),
   pendingInputCount: Type.Integer({ minimum: 0 }),
   primaryWorkspaceId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
-  progress: Type.Union([
-    Type.Object({ completed: Type.Integer({ minimum: 0 }), total: Type.Integer({ minimum: 0 }) }),
-    Type.Null(),
-  ]),
+  progress: TaskProgressSchema,
   queueCount: Type.Integer({ minimum: 0 }),
   sessions: Type.Array(TaskSessionSchema),
   status: BoardTaskStatusSchema,
@@ -175,8 +161,6 @@ export interface ListBoardTasksFilter {
 export interface UpdateBoardTaskInput {
   approvalPolicy?: ApprovalPolicyValue | null;
   archived?: boolean;
-  confirmDiscardWorktree?: boolean;
-  isolationMode?: WorkspaceIsolationMode;
   objective?: string;
   status?: typeof BoardTaskStatus.COMPLETED;
   title?: string;
@@ -276,12 +260,9 @@ export async function stopBoardTask(
   return readBoardTaskDetail((await response.json()) as unknown);
 }
 
-export async function deleteBoardTask(
-  taskId: string,
-  options?: { confirmDiscardWorktree?: boolean },
-): Promise<void> {
-  const query = options?.confirmDiscardWorktree ? "?confirmDiscardWorktree=true" : "";
-  await apiRequest(`/api/board-tasks/${encodeURIComponent(taskId)}${query}`, {
+/** 删除任务记录，关联会话仍由普通会话管理。 */
+export async function deleteBoardTask(taskId: string): Promise<void> {
+  await apiRequest(`/api/board-tasks/${encodeURIComponent(taskId)}`, {
     method: "DELETE",
   });
 }

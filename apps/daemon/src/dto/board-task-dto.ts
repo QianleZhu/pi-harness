@@ -1,5 +1,5 @@
 import { type Static, Type } from "typebox";
-import { BoardTaskStatus, WorkspaceIsolationMode } from "../schemas/board-task.js";
+import { BoardTaskStatus } from "../schemas/board-task.js";
 import { ApprovalPolicyDtoSchema } from "./app-settings-dto.js";
 
 const NullableApprovalPolicySchema = Type.Union([ApprovalPolicyDtoSchema, Type.Null()]);
@@ -11,12 +11,6 @@ const BoardTaskStatusDtoSchema = Type.Union([
   Type.Literal(BoardTaskStatus.WAITING),
   Type.Literal(BoardTaskStatus.CONFIRMATION),
   Type.Literal(BoardTaskStatus.COMPLETED),
-]);
-
-const WorkspaceIsolationModeDtoSchema = Type.Union([
-  Type.Literal(WorkspaceIsolationMode.AUTO),
-  Type.Literal(WorkspaceIsolationMode.SHARED),
-  Type.Literal(WorkspaceIsolationMode.WORKTREE),
 ]);
 
 export const BoardTaskParamsDtoSchema = Type.Object({
@@ -32,17 +26,10 @@ export const BoardTaskListQueryDtoSchema = Type.Object({
 });
 export type BoardTaskListQueryDto = Static<typeof BoardTaskListQueryDtoSchema>;
 
-export const DeleteBoardTaskQueryDtoSchema = Type.Object({
-  confirmDiscardWorktree: Type.Optional(Type.Boolean()),
-});
-export type DeleteBoardTaskQueryDto = Static<typeof DeleteBoardTaskQueryDtoSchema>;
-
 export const UpdateBoardTaskDtoSchema = Type.Object(
   {
     approvalPolicy: Type.Optional(NullableApprovalPolicySchema),
     archived: Type.Optional(Type.Boolean()),
-    confirmDiscardWorktree: Type.Optional(Type.Boolean()),
-    isolationMode: Type.Optional(WorkspaceIsolationModeDtoSchema),
     objective: Type.Optional(Type.String({ maxLength: 20_000 })),
     status: Type.Optional(Type.Literal(BoardTaskStatus.COMPLETED)),
     title: Type.Optional(Type.String({ maxLength: 200, minLength: 1 })),

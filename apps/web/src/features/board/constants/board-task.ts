@@ -48,23 +48,6 @@ export const TaskSessionSummarySource = {
 export type TaskSessionSummarySource =
   (typeof TaskSessionSummarySource)[keyof typeof TaskSessionSummarySource];
 
-export const WorkspaceIsolationMode = {
-  AUTO: "auto",
-  SHARED: "shared",
-  WORKTREE: "worktree",
-} as const;
-export type WorkspaceIsolationMode =
-  (typeof WorkspaceIsolationMode)[keyof typeof WorkspaceIsolationMode];
-
-export const WorktreeState = {
-  ACTIVE: "active",
-  CLEANED: "cleaned",
-  CONFLICT: "conflict",
-  MERGED: "merged",
-  NONE: "none",
-} as const;
-export type WorktreeState = (typeof WorktreeState)[keyof typeof WorktreeState];
-
 export const BoardViewMode = {
   CHAT: "chat",
   MEMORY: "memory",
@@ -162,7 +145,7 @@ export const TASK_SESSION_STATUS_LABELS: Record<TaskSessionExecutionStatus, stri
   [TaskSessionExecutionStatus.FAILED]: "失败",
   [TaskSessionExecutionStatus.IDLE]: "空闲",
   [TaskSessionExecutionStatus.QUEUED]: "排队中",
-  [TaskSessionExecutionStatus.READY]: "就绪",
+  [TaskSessionExecutionStatus.READY]: "本轮已结束",
   [TaskSessionExecutionStatus.RUNNING]: "运行中",
   [TaskSessionExecutionStatus.WAITING]: "等待输入",
 };
